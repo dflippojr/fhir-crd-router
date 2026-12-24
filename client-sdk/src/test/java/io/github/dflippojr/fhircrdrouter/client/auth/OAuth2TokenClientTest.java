@@ -393,7 +393,8 @@ class OAuth2TokenClientTest {
     void unusableExpiresInIsNotCachedAndDoesNotThrow() {
         ConnectionRecord record = record(List.of());
         for (String bad : List.of("\"abc\"", "\"\"", "\"  \"", "\"-1\"", "\"0\"", "\"1.5\"", "\"1e3\"",
-                "\"99999999999999999999\"", "-1", "0", "null", "true", "{}", "[]")) {
+                "\"99999999999999999999\"", "\"3600.5\"", "0.5", "1.5", "3600.5", "3600.0", "1e3",
+                "-1", "0", "null", "true", "{}", "[]")) {
             expiresInJson.set(",\"expires_in\":" + bad);
             tokenClient.invalidate(record);
             tokenRequests.set(0);

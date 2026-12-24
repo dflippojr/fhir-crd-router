@@ -55,10 +55,10 @@ import java.util.function.Supplier;
  * token that another record's credential earned (#192). The secret passed to
  * {@code fetchAccessToken} is not in the key, only the record's reference to it. Entries last
  * until {@code expires_in} minus {@link #EXPIRY_SKEW}, with {@code expires_in}
- * capped at {@link #MAX_CACHE_LIFETIME}. {@code expires_in} may be a positive whole
- * number or, for servers that send it as a string, a numeric string such as
- * {@code "3600"}; a token response with no {@code expires_in}, or any other value
- * ({@code "abc"}, {@code "1.5"}, {@code "0"}, {@code null}), is not cached. One whose {@code access_token} is not
+ * capped at {@link #MAX_CACHE_LIFETIME}. {@code expires_in} must be a positive whole number, sent as a JSON
+ * number or, by some servers, as a string: {@code 3600} or {@code "3600"}. A token response with no
+ * {@code expires_in}, or any other value in either form ({@code 1.5}, {@code "1.5"}, {@code 1e3}, {@code 0},
+ * {@code "abc"}, {@code null}), is not cached. One whose {@code access_token} is not
  * a string in the RFC 6750 {@code b64token} form is rejected with a {@link RouterException}
  * and never cached. Callers that get a 401 from the
  * payer should {@link #invalidate} and fetch again, since a payer can revoke
@@ -344,14 +344,14 @@ public final class OAuth2TokenClient {
 
     /**
      * {@code expires_in} in seconds, or 0 when it is absent or unusable. RFC 6749 §5.1 makes it a
-     * number, but some servers (older Azure AD endpoints) send a string such as {@code "3600"},
-     * which is accepted when it parses as a whole number (#105).
+     * number, but some servers (older Azure AD endpoints) send a string such as {@code "3600"} (#105).
+     * Both forms follow one rule: only a whole number written without a fraction or exponent is usable (#256).
      */
     private static long expiresInSeconds(JsonNode expiresIn) {
         if (expiresIn == null) {
             return 0;
         }
-        if (expiresIn.canConvertToLong()) {
+        if (expiresIn.isIntegralNumber() && expiresIn.canConvertToLong()) {
             return expiresIn.asLong();
         }
         if (expiresIn.isTextual()) {
