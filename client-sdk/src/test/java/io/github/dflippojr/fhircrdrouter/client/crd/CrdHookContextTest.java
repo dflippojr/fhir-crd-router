@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.dflippojr.fhircrdrouter.client.CdsHookRequest;
 import org.junit.jupiter.api.Test;
 
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -87,13 +88,21 @@ class CrdHookContextTest {
         assertFalse(json.has("fulfillmentTasks"));
     }
 
+    /** order-select lists selections as REQUIRED: https://cds-hooks.org/hooks/order-select/ */
     @Test
-    void orderSelectWithNullSelectionsHasEmptyList() throws Exception {
+    void orderSelectRequiresASelection() throws Exception {
         JsonNode bundle = mapper.readTree("{\"resourceType\":\"Bundle\"}");
 
-        CrdHookContext.OrderSelect context = new CrdHookContext.OrderSelect("Practitioner/doc1", "p1", null, null, bundle);
+        for (List<String> none : Arrays.asList(null, List.<String>of())) {
+            IllegalArgumentException refused = assertThrows(IllegalArgumentException.class,
+                    () -> new CrdHookContext.OrderSelect("Practitioner/doc1", "p1", null, none, bundle));
+            assertTrue(refused.getMessage().contains("selections"), refused.getMessage());
+        }
 
-        assertEquals(List.of(), context.selections());
+        JsonNode json = mapper.valueToTree(new CrdHookContext.OrderSelect(
+                "Practitioner/doc1", "p1", null, List.of("ServiceRequest/sr1"), bundle));
+        assertEquals(1, json.get("selections").size());
+        assertEquals("ServiceRequest/sr1", json.at("/selections/0").asText());
     }
 
     @Test

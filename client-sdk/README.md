@@ -114,7 +114,7 @@ Typed hook contexts follow the CRD 2.2.1 logical models, in
 | Record | Hook | Required |
 | --- | --- | --- |
 | `CrdHookContext.OrderSign` | `order-sign` | `userId`, `patientId`, `draftOrders` (Bundle) |
-| `CrdHookContext.OrderSelect` | `order-select` | `userId`, `patientId`, `draftOrders` (Bundle) |
+| `CrdHookContext.OrderSelect` | `order-select` | `userId`, `patientId`, `selections` (1+), `draftOrders` (Bundle) |
 | `CrdHookContext.OrderDispatch` | `order-dispatch` | `patientId`, `dispatchedOrders` (1+) |
 | `CrdHookContext.AppointmentBook` | `appointment-book` | `userId`, `patientId`, `appointments` (Bundle) |
 | `CrdHookContext.EncounterStart` | `encounter-start` | `userId`, `patientId`, `encounterId` |
