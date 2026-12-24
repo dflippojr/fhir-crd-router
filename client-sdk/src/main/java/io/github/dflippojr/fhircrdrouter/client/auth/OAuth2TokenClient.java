@@ -143,8 +143,8 @@ public final class OAuth2TokenClient {
      * Same as {@link #fetchAccessToken(HttpClient, ConnectionRecord, String)}, but
      * resolves the secret only when a token request is actually sent. Calls served
      * from the cache, and callers that join another caller's in-flight fetch, never
-     * invoke {@code secret}. A failure thrown by {@code secret} fails that fetch for
-     * every caller waiting on it.
+     * invoke {@code secret}. Whatever {@code secret} throws, an undeclared checked
+     * exception too, fails that fetch for every caller waiting on it (#284).
      *
      * <p>{@code secret} and the exchange listener run inside the fetch. If one of them asks for a token whose
      * fetch cannot finish until it returns, that nested call throws a {@link RouterException} instead of

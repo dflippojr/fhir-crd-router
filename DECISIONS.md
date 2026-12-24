@@ -743,3 +743,20 @@ copied.
 - **`LoopbackPayer` stays for the client's own tests.** It takes any function as
   a responder and fails the test when one throws. Neither belongs in a small
   public tool.
+
+## Every failed token fetch ends its waiting calls (2026-12-24, #284)
+
+Calls for the same token share one fetch. A fetch that ended in a checked
+exception left the calls waiting for it hanging. Java checks declared
+exceptions only at compile time, so a credential provider in Kotlin, or one
+with Lombok's `@SneakyThrows`, can throw one.
+
+- **The fetch is completed in a `finally` block,** not in one handler for each
+  kind of exception. That also covers a failure in the handlers themselves.
+- **A waiting call gets the same exception as the call that ran the fetch,** as
+  it already did for unchecked ones, although neither declares it. Wrapping it
+  would copy the provider's text into a message of the SDK's own. In a call that
+  carries an EHR token, waiting calls get a `RouterException` that names only
+  the class, because they may belong to another EHR call (#164).
+- **The slot is freed before the waiting calls are woken,** so a call that tries
+  again at once starts a new fetch instead of joining the one that failed.

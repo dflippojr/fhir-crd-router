@@ -27,7 +27,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Supplier;
 
@@ -93,37 +92,51 @@ public final class TokenFetcher {
         if (existing != null) {
             return await(existing, record).accessToken();
         }
+        CachedToken result = null;
+        Throwable failure = null;
         try {
             // A previous flight may have finished between the cache read above and claiming the slot.
             cached = cache.get(key);
-            CachedToken result;
             if (cached != null && clock.instant().isBefore(cached.refreshAt())) {
                 result = cached;
             } else {
-                result = requestToken(client, record, endpoint, secret.get(), attempt);
+                CachedToken fetched = requestToken(client, record, endpoint, secret.get(), attempt);
                 // invalidate() during the flight detaches it: its result must not repopulate the cache.
                 if (inFlight.get(key) == mine) {
-                    if (result.refreshAt() != null) {
-                        cache.put(key, result);
+                    if (fetched.refreshAt() != null) {
+                        cache.put(key, fetched);
                     } else {
                         cache.remove(key);
                     }
                 }
+                result = fetched;
             }
-            mine.result().complete(result);
             return result.accessToken();
         } catch (RuntimeException e) {
             // Other calls may be waiting on this flight: redact the failure under this call's EHR context
             // before any of them can see it (#164).
             RuntimeException safe = EhrRedaction.current().exception(e);
-            mine.result().completeExceptionally(safe);
+            failure = safe;
             throw safe;
-        } catch (Error e) {
-            mine.result().completeExceptionally(e);
-            throw e;
+        } catch (Throwable t) {
+            // An Error, or a checked exception that secret threw without declaring it, as Kotlin, Groovy and
+            // Lombok's @SneakyThrows can (#284).
+            failure = t instanceof Error || EhrRedaction.current().token() == null ? t
+                    : new RouterException(failed(record) + ": " + t.getClass().getName());
+            throw t;
         } finally {
+            // Every way out ends the wait of the calls that joined, also a failure in the handlers above (#284).
+            // The slot is freed first, so a call made after a failure never joins the fetch that failed.
             inFlight.remove(key, mine);
+            if (result == null && failure == null) {
+                failure = new RouterException(failed(record));
+            }
+            mine.outcome().complete(new Outcome(result, failure));
         }
+    }
+
+    private static String failed(ConnectionRecord record) {
+        return "Token fetch for payerId=" + record.payerId() + " failed";
     }
 
     /**
@@ -147,19 +160,20 @@ public final class TokenFetcher {
                 throw new RouterException("Token fetch for payerId=" + record.payerId() + " would never end: a"
                         + " listener or credential provider called the client during a token fetch");
             }
-            return flight.result().join();
-        } catch (CompletionException e) {
-            Throwable cause = e.getCause();
-            if (cause instanceof RuntimeException re) {
-                throw re;
+            Outcome outcome = flight.outcome().join();
+            if (outcome.failure() != null) {
+                throw undeclared(outcome.failure());
             }
-            if (cause instanceof Error err) {
-                throw err;
-            }
-            throw e;
+            return outcome.token();
         } finally {
             WAITING_FOR.remove(current);
         }
+    }
+
+    /** Throws {@code failure} as it is, a checked exception too: the cast is erased, so nothing checks it. */
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> RuntimeException undeclared(Throwable failure) throws E {
+        throw (E) failure;
     }
 
     /**
@@ -169,14 +183,14 @@ public final class TokenFetcher {
      */
     private static boolean neverEnds(Flight flight, Thread current) {
         Flight next = flight;
-        while (next != null && !next.result().isDone()) {
+        while (next != null && !next.outcome().isDone()) {
             if (next.owner() == current) {
                 return true;
             }
             Flight link = WAITING_FOR.get(next.owner());
             // If the owner finished this fetch before the read above, the link may belong to a later call of its
             // own, which does not hold this fetch up. If it is still running, the link was made inside it.
-            next = next.result().isDone() ? null : link;
+            next = next.outcome().isDone() ? null : link;
         }
         return false;
     }
@@ -328,5 +342,11 @@ public final class TokenFetcher {
     private record CachedToken(String accessToken, Instant refreshAt) { }
 
     /** A running fetch and the thread that runs it, which stays its owner after {@link #invalidate} detaches it. */
-    private record Flight(Thread owner, CompletableFuture<CachedToken> result) { }
+    private record Flight(Thread owner, CompletableFuture<Outcome> outcome) { }
+
+    /**
+     * How a fetch ended: one of the two is null. A failure is a value here, not the future's own exception, which
+     * {@code join} would wrap in a {@code CompletionException} that copies its text.
+     */
+    private record Outcome(CachedToken token, Throwable failure) { }
 }
