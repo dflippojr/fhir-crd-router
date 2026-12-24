@@ -1,12 +1,12 @@
 package io.github.dflippojr.fhircrdrouter.client;
 
 import io.github.dflippojr.fhircrdrouter.client.auth.JwtSigner;
-import io.github.dflippojr.fhircrdrouter.client.auth.OAuth2TokenClient;
 import io.github.dflippojr.fhircrdrouter.client.auth.PemKeys;
 import io.github.dflippojr.fhircrdrouter.client.internal.EhrRedaction;
 import io.github.dflippojr.fhircrdrouter.client.internal.EndpointUrls;
 import io.github.dflippojr.fhircrdrouter.client.internal.ExchangeSender;
 import io.github.dflippojr.fhircrdrouter.client.internal.SecretScrubber;
+import io.github.dflippojr.fhircrdrouter.client.internal.TokenFetcher;
 import io.github.dflippojr.fhircrdrouter.core.ConnectionRecord;
 
 import java.io.IOException;
@@ -28,7 +28,7 @@ final class PayerCallLoop {
     private final Duration requestTimeout;
     private final MtlsClients mtlsClients;
     private final CredentialLookup credentials;
-    private final OAuth2TokenClient oauth2TokenClient;
+    private final TokenFetcher tokens;
     private final JwtSigner jwtSigner = new JwtSigner();
     private volatile RetryPolicy retryPolicy = RetryPolicy.NONE;
 
@@ -38,7 +38,7 @@ final class PayerCallLoop {
         this.requestTimeout = requestTimeout;
         this.mtlsClients = mtlsClients;
         this.credentials = credentials;
-        this.oauth2TokenClient = new OAuth2TokenClient(httpClient, requestTimeout, exchangeListener);
+        this.tokens = new TokenFetcher(httpClient, Clock.systemUTC(), jwtSigner, requestTimeout, exchangeListener);
     }
 
     /** Sets the policy that calls sent after this read; {@link CdsHooksClient#retryPolicy} rejects null. */
@@ -79,7 +79,7 @@ final class PayerCallLoop {
                 }
                 if (status == 401 && record.authType().usesOAuth2Token() && freshToken == null && !reauthenticated) {
                     reauthenticated = true;
-                    oauth2TokenClient.invalidate(record);
+                    tokens.invalidate(record);
                     attempt++;
                     continue;
                 }
@@ -145,7 +145,7 @@ final class PayerCallLoop {
 
         String get(HttpClient client, ConnectionRecord record, int attempt) {
             if (token == null) {
-                token = oauth2TokenClient.exchangeFreshToken(client, record, () -> credentials.requireSecret(record), attempt);
+                token = tokens.exchangeFreshToken(client, record, () -> credentials.requireSecret(record), attempt);
             }
             return token;
         }
@@ -158,7 +158,7 @@ final class PayerCallLoop {
             case API_KEY -> builder.header("Authorization", "Bearer " + credentials.requireApiKey(record));
             case OAUTH2_CLIENT_CREDENTIALS, OAUTH2_PRIVATE_KEY_JWT -> builder.header("Authorization",
                     "Bearer " + (freshToken != null ? freshToken.get(client, record, attempt)
-                            : oauth2TokenClient.fetchAccessToken(client, record, () -> credentials.requireSecret(record), attempt)));
+                            : tokens.fetchAccessToken(client, record, () -> credentials.requireSecret(record), attempt)));
             case CDS_HOOKS_JWT -> builder.header("Authorization",
                     "Bearer " + jwtSigner.cdsHooksJwt(record, PemKeys.readPrivateKey(credentials.requireSecret(record)), uri));
         }
