@@ -34,12 +34,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.abort;
 
 /** #266: instances that reach one directory by different paths share one mutex. */
-class EncryptedLocalCredentialProviderSharedDirectoryTest {
+class SharedStoreDirectoryTest {
 
     private static final String NESTED = "already being written by this thread";
 
     @Test
-    void instancesOnADirectoryAndOnALinkToItLoseNoPut(@TempDir Path root) throws Exception {
+    void putsThroughALinkAreNotLost(@TempDir Path root) throws Exception {
         int perWriter = 200;
         Path dir = Files.createDirectory(root.resolve("store"));
         Path link = linkTo(dir, root.resolve("link"));
@@ -102,7 +102,7 @@ class EncryptedLocalCredentialProviderSharedDirectoryTest {
     /** The class-level check: a second writer waits for the first, however its path to the directory is written. */
     @ParameterizedTest
     @EnumSource(Spelling.class)
-    void aWriterWaitsForAnotherWhateverPathItUses(Spelling spelling, @TempDir Path root) throws Exception {
+    void writersWaitWhateverPathTheyUse(Spelling spelling, @TempDir Path root) throws Exception {
         Path dir = Files.createDirectory(root.resolve("store"));
         CountDownLatch writing = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
@@ -157,7 +157,7 @@ class EncryptedLocalCredentialProviderSharedDirectoryTest {
     }
 
     @Test
-    void aNestedPutThroughALinkStillFailsAtOnceAsNested(@TempDir Path root) throws Exception {
+    void nestedPutThroughALinkFails(@TempDir Path root) throws Exception {
         Path dir = Files.createDirectory(root.resolve("store"));
         var inner = new EncryptedLocalCredentialProvider(linkTo(dir, root.resolve("link")), null, Duration.ZERO);
         AuditSink reentrant = (ctx, action, targetKind, targetId, environment, outcome, changedFields) -> {
@@ -175,7 +175,7 @@ class EncryptedLocalCredentialProviderSharedDirectoryTest {
 
     /** The mutex cannot cover other code in this JVM that locks the file itself, so the message must not blame a nested call. */
     @Test
-    void aLockHeldByOtherCodeInThisJvmIsNotReportedAsANestedWrite(@TempDir Path dir) throws Exception {
+    void foreignLockIsNotReportedAsNested(@TempDir Path dir) throws Exception {
         var provider = new EncryptedLocalCredentialProvider(dir, null, Duration.ZERO);
         provider.put("before", "before-secret");
         Path lockFile = dir.resolve("secrets.lock");
