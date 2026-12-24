@@ -468,6 +468,47 @@ class OneEntryTest {
                 "the saved entry would not read back as it was meant");
     }
 
+    /** The file is healthy here, so the message names the field and says to change the record. */
+    @ParameterizedTest
+    @ValueSource(strings = {"PAYER-NEW", "PAYER-B"})
+    void unwritableRecordSaysSo(String payerId, @TempDir Path dir) throws Exception {
+        String message = refusal(write(dir, FILE), store -> store.save(record(payerId, "https://new.example/\uD83Dx")));
+
+        assertTrue(message.contains("in field baseUrl. Change the record"), message);
+        assertFalse(message.contains("Edit the file"), message);
+        assertFalse(message.contains("new.example"), message);
+    }
+
+    /** A field the save keeps from the stored entry is not the record's to change, so there the file needs the edit. */
+    @Test
+    void unwritableKeptFieldNamesTheEntry(@TempDir Path dir) throws Exception {
+        Path file = write(dir, OK_ENTRY + entryWith("PAYER-2", "futureNote: \"\\uD83Dx\""));
+
+        String message = refusal(file, store -> store.save(record("PAYER-2", "https://new.example/r4")));
+
+        assertTrue(message.contains("entry 1 (payerId=PAYER-2 environment=PRODUCTION), field futureNote"), message);
+        assertTrue(message.endsWith("Edit the file by hand first."), message);
+        assertFalse(message.contains("Change the record"), message);
+    }
+
+    /** Too much text can come from the file or from the record, so the message names both. */
+    @Test
+    void sizeLimitNamesBothCauses(@TempDir Path dir) throws Exception {
+        String tooLong = "https://new.example/" + "x y ".repeat(800_000);
+
+        String message = refusal(write(dir, FILE), store -> store.save(record("PAYER-NEW", tooLong)));
+
+        assertTrue(message.endsWith("limit of 3 MB. Make the file or the record smaller."), message);
+    }
+
+    private static String refusal(Path file, Consumer<FileBasedConnectionStore> write) throws Exception {
+        String text = Files.readString(file);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+        String message = assertThrows(RouterException.class, () -> write.accept(store)).getMessage();
+        assertUnchanged(file, text);
+        return message;
+    }
+
     /** Any other half of a pair is written as an escape and reads back as it was. */
     @ParameterizedTest
     @ValueSource(strings = {"https://new.example/\uD83D", "https://new.example/\uDE00x"})

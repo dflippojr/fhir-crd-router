@@ -90,9 +90,15 @@ A write refuses with a `RouterException`, and leaves the file as it was, when:
   should. This happens when a block scalar would take in the text next to it:
   adding an entry after a block scalar (`|` or `>`) with no line end at the end
   of the file, or deleting the entry between a `|+` scalar and a blank line. It
-  also happens when the file would grow over the YAML parser's 3 MB limit.
+  also happens when the file would grow over the YAML parser's 3 MB limit;
+- the record, or a field the save keeps from the stored entry, holds text the
+  YAML writer cannot keep: the first half of a surrogate pair with another
+  character after it.
 
-The message names the entry and, where there is one, the field, never a value.
+Where one stored entry is the cause, the message names that entry and, where
+there is one, the field. Where the record is the cause, it names the record's
+field and says to change the record. It says to edit the file by hand only where
+the stored file is the cause. It never shows a value.
 
 ## Unreadable entries
 
