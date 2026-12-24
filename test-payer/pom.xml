@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project xmlns="http://maven.apache.org/POM/4.0.0"
+         xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+         xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 http://maven.apache.org/xsd/maven-4.0.0.xsd">
+  <modelVersion>4.0.0</modelVersion>
+
+  <parent>
+    <groupId>io.github.dflippojr</groupId>
+    <artifactId>fhir-crd-router-parent</artifactId>
+    <version>0.1.0-SNAPSHOT</version>
+  </parent>
+
+  <artifactId>test-payer</artifactId>
+  <name>FHIR CRD Router - Pretend Payer for Tests</name>
+  <description>
+    A CDS Hooks server on the loopback address, for tests of code that calls a
+    payer. It answers with synthetic cards and misbehaves on request.
+  </description>
+
+  <properties>
+    <!-- The manifest's Automatic-Module-Name (#232): a consumer's module-info may name it, so it must not change. -->
+    <automatic.module.name>io.github.dflippojr.fhircrdrouter.testpayer</automatic.module.name>
+  </properties>
+
+  <!-- The JDK is all it needs. client-sdk's tests use this module, so it must never depend on client-sdk. -->
+  <dependencies>
+    <dependency>
+      <groupId>org.junit.jupiter</groupId>
+      <artifactId>junit-jupiter</artifactId>
+      <scope>test</scope>
+    </dependency>
+  </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <Automatic-Module-Name>${automatic.module.name}</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
+</project>

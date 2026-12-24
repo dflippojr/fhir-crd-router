@@ -26,6 +26,7 @@
   <modules>
     <module>directory-core</module>
     <module>credential-store-encrypted-local</module>
+    <module>test-payer</module>
     <module>client-sdk</module>
     <module>examples-quickstart</module>
   </modules>
