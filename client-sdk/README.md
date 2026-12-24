@@ -583,6 +583,15 @@ send order; exceptions from the listener are ignored. Keep callbacks brief, and
 make listeners thread safe if you share the SDK client across threads. No logging,
 metrics or tracing framework dependency is required.
 
+A listener must not call the client it is registered on. It runs inside the call
+it is told about, so during a TOKEN exchange the token is still being fetched:
+a nested call for that token fails with a `RouterException`, which only the
+listener sees, and the outer call finishes normally. A nested call from a
+`CredentialProvider` whose secret is being read fails the same way, and fails the
+outer call too unless the provider catches it. A listener must not wait for
+another thread that makes such a call either: the client cannot detect that, and
+both threads would wait forever.
+
 Before delivery, the SDK replaces Authorization values with their scheme plus
 `[REDACTED]` and drops Set-Cookie headers. TOKEN request bodies are omitted (`null`),
 and TOKEN response bodies become JSON containing only scalar `token_type`,

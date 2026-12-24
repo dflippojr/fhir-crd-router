@@ -644,3 +644,22 @@ never fail the whole catalog for one entry.
 The issue planned three stages, the first refusing writes until lossless
 writes landed. They shipped in one pull request, one commit each, so no
 released version refuses writes.
+
+## A nested token fetch fails instead of waiting for itself (2026-12-24, #267)
+
+A listener or credential provider runs inside the token fetch it is called
+for. If it calls the client for the same token, the call used to join its own
+fetch and wait forever, and so did every later caller.
+
+- **The nested call throws a `RouterException`.** Letting it send its own token
+  request would report another TOKEN exchange to the same listener, without
+  end.
+- **Only a wait that can never end is refused.** `OAuth2TokenClient` records
+  which thread owns each fetch and which fetch each thread waits for, and
+  follows those links before it waits. That also catches two threads that
+  fetch one record each and ask for the other's token. Refusing every nested
+  wait would be simpler, but a provider that uses another record would then
+  fail whenever a different thread happened to be fetching that record.
+- **No time limit on other waits.** A slow credential provider can take longer
+  than the request timeout. A callback that hands the call to another thread
+  and waits for it still hangs; the documentation forbids it.
