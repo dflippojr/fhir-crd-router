@@ -86,7 +86,7 @@ class NestedTokenFetchTest {
     }
 
     @Test
-    void aListenerThatCallsTheClientDuringATokenExchangeDoesNotHang() throws Exception {
+    void listenerCallingTheClientDoesNotHang() throws Exception {
         ConnectionRecord record = TestRecords.oauth2(payer).build();
         AtomicReference<CdsHooksClient> client = new AtomicReference<>();
         AtomicReference<Throwable> nested = new AtomicReference<>();
@@ -101,7 +101,7 @@ class NestedTokenFetchTest {
     }
 
     @Test
-    void aCredentialProviderThatCallsTheClientWhileItsSecretIsReadDoesNotHang() throws Exception {
+    void providerCallingTheClientDoesNotHang() throws Exception {
         ConnectionRecord record = TestRecords.oauth2(payer).build();
         AtomicReference<CdsHooksClient> client = new AtomicReference<>();
         AtomicBoolean callsClient = new AtomicBoolean(true);
@@ -132,7 +132,7 @@ class NestedTokenFetchTest {
     /** The class-level check: every callback that runs inside a fetch, with every call that can join one. */
     @ParameterizedTest
     @MethodSource("nestedCalls")
-    void everyNestedCallEndsAndTheNextCallWorks(Callback callback, Call call, AuthType authType) throws Exception {
+    void everyNestedCallEnds(Callback callback, Call call, AuthType authType) throws Exception {
         ConnectionRecord record = TestRecords.forAuth(authType, payer).build();
         String secret = authType == AuthType.OAUTH2_PRIVATE_KEY_JWT
                 ? TestKeys.privateKeyPem(TestKeys.rsa2048()) : SECRET;
@@ -165,7 +165,7 @@ class NestedTokenFetchTest {
 
     /** A caller already waiting on the fetch gets its token, although the nested call fails. */
     @Test
-    void aWaitingCallerStillGetsTheTokenWhenTheNestedCallIsRefused() throws Exception {
+    void waiterStillGetsTheToken() throws Exception {
         ConnectionRecord record = TestRecords.oauth2(payer).build();
         AtomicReference<OAuth2TokenClient> tokens = new AtomicReference<>();
         AtomicReference<Throwable> nested = new AtomicReference<>();
@@ -187,7 +187,7 @@ class NestedTokenFetchTest {
      * detached fetch, but it may wait for the new one, which does not depend on it.
      */
     @Test
-    void afterInvalidateANestedCallMayWaitForAnotherThreadsFetch() throws Exception {
+    void invalidatedOwnerMayJoinANewFetch() throws Exception {
         ConnectionRecord record = TestRecords.oauth2(payer).build();
         AtomicReference<OAuth2TokenClient> tokens = new AtomicReference<>();
         AtomicReference<Thread> first = new AtomicReference<>();
@@ -220,7 +220,7 @@ class NestedTokenFetchTest {
 
     /** After {@code invalidate} a nested call starts a fetch of its own, and that one is not waited for either. */
     @Test
-    void afterInvalidateANestedCallStillCannotWaitForItsOwnFetch() {
+    void invalidatedOwnerCannotJoinItself() {
         ConnectionRecord record = TestRecords.oauth2(payer).build();
         AtomicReference<OAuth2TokenClient> tokens = new AtomicReference<>();
         AtomicReference<String> nested = new AtomicReference<>();
@@ -248,7 +248,7 @@ class NestedTokenFetchTest {
      */
     @ParameterizedTest
     @ValueSource(booleans = {true, false})
-    void twoThreadsThatWouldWaitForEachOthersFetchDoNotHang(boolean sameClient) throws Exception {
+    void twoThreadCycleDoesNotHang(boolean sameClient) throws Exception {
         ConnectionRecord recordA = TestRecords.oauth2(payer).payerId("PAYER-A").clientId("client-a").build();
         ConnectionRecord recordB = TestRecords.oauth2(payer).payerId("PAYER-B").clientId("client-b").build();
         AtomicReference<OAuth2TokenClient> clientA = new AtomicReference<>();
@@ -281,7 +281,7 @@ class NestedTokenFetchTest {
 
     /** The same over three threads, each asking for the next one's token, so a cycle has more than one link. */
     @Test
-    void threeThreadsThatWouldWaitForEachOthersFetchDoNotHang() throws Exception {
+    void threeThreadCycleDoesNotHang() throws Exception {
         List<ConnectionRecord> records = Stream.of(0, 1, 2).map(i ->
                 TestRecords.oauth2(payer).payerId("PAYER-" + i).clientId("client-" + i).build()).toList();
         AtomicReference<OAuth2TokenClient> tokens = new AtomicReference<>();
@@ -310,7 +310,7 @@ class NestedTokenFetchTest {
 
     /** Only a wait that could never end is refused: another record's fetch, on another thread, is still shared. */
     @Test
-    void aNestedCallMayWaitForAnotherRecordsFetchOnAnotherThread() throws Exception {
+    void nestedCallMayJoinAnUnrelatedFetch() throws Exception {
         ConnectionRecord recordA = TestRecords.oauth2(payer).payerId("PAYER-A").build();
         ConnectionRecord recordB = TestRecords.oauth2(payer).payerId("PAYER-B")
                 .tokenEndpoint(payer.url("/other-token")).build();
