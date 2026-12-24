@@ -41,6 +41,27 @@ class EhrRedactionTest {
         assertSame(EhrRedaction.NONE, EhrRedaction.current());
     }
 
+    /** Code that does not declare a checked exception can throw one all the same. */
+    @Test
+    void callReplacesACheckedException() {
+        IOException checked = new IOException("saw " + TOKEN);
+
+        RouterException safe = assertThrows(RouterException.class, () -> redaction.call(() -> {
+            throw undeclared(checked);
+        }));
+
+        assertEquals("java.io.IOException: saw [REDACTED]", safe.getMessage());
+        assertNull(safe.getCause());
+        assertSame(checked, assertThrows(IOException.class, () -> EhrRedaction.NONE.call(() -> {
+            throw undeclared(checked);
+        })));
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <E extends Throwable> E undeclared(Throwable t) throws E {
+        throw (E) t;
+    }
+
     @Test
     void textRedactsOrFallsBackToTheMarker() {
         assertNull(redaction.text(null));
