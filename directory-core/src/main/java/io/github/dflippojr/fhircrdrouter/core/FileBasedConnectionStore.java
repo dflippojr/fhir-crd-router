@@ -266,7 +266,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             planned.add(new Planned(null, known));
         }
         refuseUnwritable(refusals);
-        writeAll(snapshot, text, touched, planned);
+        writeAll(snapshot, text, touched, planned, known);
     }
 
     /** An alias keeps its meaning only while the entry with its anchor stays as it is. */
@@ -298,9 +298,13 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         }
     }
 
+    /** A refusal the stored file is the cause of. */
     private RouterException refusal(String reason) {
-        return new RouterException("Refusing to write connection store at " + path + ": " + reason
-                + ". Edit the file by hand first.");
+        return refusal(reason, "Edit the file by hand first.");
+    }
+
+    private RouterException refusal(String reason, String advice) {
+        return new RouterException("Refusing to write connection store at " + path + ": " + reason + ". " + advice);
     }
 
     /**
@@ -552,7 +556,8 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         return new String(bytes, StandardCharsets.UTF_8).isBlank();
     }
 
-    private void writeAll(Snapshot snapshot, StoredText text, SortedSet<Integer> touched, List<Planned> planned) {
+    private void writeAll(Snapshot snapshot, StoredText text, SortedSet<Integer> touched, List<Planned> planned,
+                          ObjectNode known) {
         Path dir = path.toAbsolutePath().getParent();
         Path tmp = null;
         try {
@@ -568,7 +573,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
                     : text.replace(touched, generated.replaceFirst("^---\n", ""));
             // Parsed before the replace, so a write that would break the file never happens.
             Snapshot written = parseWritten(bytes);
-            refuseUnlessAsPlanned(snapshot, text, written, planned);
+            refuseUnlessAsPlanned(snapshot, text, written, planned, known);
             AtomicFiles.writeDurably(tmp, bytes);
             try {
                 AtomicFiles.replace(tmp, path, mover);
@@ -608,7 +613,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             return snapshot(bytes, mapper.readValue(parser, StoredYaml.Document.class));
         } catch (JsonProcessingException e) {
             throw refusal("the new text could not be read back, for example because the file would be over the YAML"
-                    + " parser's limit of 3 MB");
+                    + " parser's limit of 3 MB", "Make the file or the record smaller.");
         }
     }
 
@@ -618,7 +623,8 @@ public final class FileBasedConnectionStore implements ConnectionStore {
      * was meant. This refuses what no rule names, such as a line end that a new entry adds to a block scalar at the
      * end of the file, or a blank line that joins one ({@code |+}) once the entry between them is gone.
      */
-    private void refuseUnlessAsPlanned(Snapshot before, StoredText textBefore, Snapshot after, List<Planned> planned) {
+    private void refuseUnlessAsPlanned(Snapshot before, StoredText textBefore, Snapshot after, List<Planned> planned,
+                                       ObjectNode known) {
         if (after.unwritable != null || after.entries.size() != planned.size()) {
             throw refusal("the new text would not read back as the same list");
         }
@@ -630,11 +636,33 @@ public final class FileBasedConnectionStore implements ConnectionStore {
                     ? textAfter.values(index).equals(textBefore.values(plan.stored()))
                     : now.node.equals(plan.node());
             if (!same || !(plan.stored() == null || bindsAlike(before.entries.get(plan.stored()), now))) {
-                throw refusal(plan.stored() == null ? "the saved entry would not read back as it was meant"
-                        : name(plan.stored(), before.entries.get(plan.stored())) + " would not read back as it was,"
-                                + " for example because a block scalar would take in the text next to it");
+                throw plan.stored() == null ? savedEntryRefusal(before, index, plan.node(), now.node, known)
+                        : refusal(name(plan.stored(), before.entries.get(plan.stored())) + " would not read back as it"
+                                + " was, for example because a block scalar would take in the text next to it");
             }
         }
+    }
+
+    /**
+     * The refusal for a saved entry that would not read back as it was meant (#280). Its cause is the record, unless
+     * every field that would change is one the save keeps from the stored entry. Entries before the first touched one
+     * all stay, so that stored entry has the same index as the saved one.
+     */
+    private RouterException savedEntryRefusal(Snapshot before, int index, JsonNode meant, JsonNode now,
+                                              ObjectNode known) {
+        String reason = "the saved entry would not read back as it was meant";
+        List<String> changed = new ArrayList<>();
+        meant.fieldNames().forEachRemaining(field -> {
+            if (!meant.get(field).equals(now.get(field))) {
+                changed.add(field);
+            }
+        });
+        List<String> ofRecord = changed.stream().filter(known::has).toList();
+        if (ofRecord.isEmpty() && !changed.isEmpty()) {
+            return refusal(reason + ": " + where(index, before.entries.get(index), changed.get(0)));
+        }
+        return refusal(reason + ", in field " + String.join(", ", ofRecord), "Change the record: the YAML writer cannot"
+                + " keep such a value, for example one with half a surrogate pair.");
     }
 
     /**
