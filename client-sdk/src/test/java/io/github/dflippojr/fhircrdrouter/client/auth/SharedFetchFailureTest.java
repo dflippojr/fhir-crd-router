@@ -1,6 +1,7 @@
 package io.github.dflippojr.fhircrdrouter.client.auth;
 
 import io.github.dflippojr.fhircrdrouter.client.CdsHooksClient;
+import io.github.dflippojr.fhircrdrouter.client.PayerCallException;
 import io.github.dflippojr.fhircrdrouter.client.PayerExchangeListener;
 import io.github.dflippojr.fhircrdrouter.client.internal.EhrRedaction;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer;
@@ -24,6 +25,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
@@ -68,11 +70,13 @@ class SharedFetchFailureTest {
         payer.close();
     }
 
-    /** One of each kind of throwable: only the unchecked ones can be thrown without a trick. */
+    /** Each kind of throwable, and what a provider's own {@code CompletableFuture.join} may throw. */
     static Stream<Throwable> failures() {
         return Stream.of(new IOException("synthetic"), new InterruptedException("synthetic"),
                 new Exception("synthetic"), new Throwable("synthetic"),
-                new IllegalStateException("synthetic"), new AssertionError("synthetic"));
+                new IllegalStateException("synthetic"), new AssertionError("synthetic"),
+                new CompletionException(new IllegalStateException("synthetic")),
+                new CompletionException("synthetic", null));
     }
 
     /** Both calls get the very exception the secret's supplier threw, and the waiter's next call fetches anew. */
@@ -96,10 +100,13 @@ class SharedFetchFailureTest {
         assertEquals(1, tokenRequests.get());
     }
 
-    /** The same through the client, whose credential provider is the code that throws. */
+    /**
+     * The same through the client, whose credential provider is the code that throws. Each call puts the
+     * provider's exception under one of its own, whose text does not copy the provider's.
+     */
     @Test
     void providerFailureEndsBothPayerCalls() throws Exception {
-        IOException thrown = new IOException("synthetic");
+        IOException thrown = new IOException("cannot parse " + SECRET);
         CountDownLatch fetching = new CountDownLatch(1);
         CountDownLatch release = new CountDownLatch(1);
         AtomicBoolean fails = new AtomicBoolean(true);
@@ -115,8 +122,11 @@ class SharedFetchFailureTest {
         Outcome outcome = share(fetching, release, () -> client.discoverServices(record),
                 () -> client.discoverServices(record));
 
-        assertSame(thrown, outcome.fetcher());
-        assertSame(thrown, outcome.waiter());
+        for (Throwable seen : List.of(outcome.fetcher(), outcome.waiter())) {
+            PayerCallException failure = assertInstanceOf(PayerCallException.class, seen);
+            assertEquals("Discovery call for payerId=" + record.payerId() + " failed", failure.getMessage());
+            assertSame(thrown, failure.getCause());
+        }
         fails.set(false);
         assertEquals(List.of(), client.discoverServices(record));
         assertEquals(1, tokenRequests.get());
