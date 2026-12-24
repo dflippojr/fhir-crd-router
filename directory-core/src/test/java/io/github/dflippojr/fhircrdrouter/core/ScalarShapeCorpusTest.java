@@ -16,17 +16,17 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.stream.Stream;
 
-import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * #231: a sweep over the scalar shapes YAML allows, in a string, a time and an enum field. Two checks per shape:
  * <ol>
  *   <li>a readable entry binds exactly as the whole-file typed binding before #231 bound it (the oracle), or,
  *   where that failed, is an invalid entry;</li>
- *   <li>after a save of another payer, the untouched entries, the readable one and one that holds the shape in a
- *   property this version does not know, parse to the same nodes and bind to the same records.</li>
+ *   <li>a save of another payer leaves the text of the untouched entries as it was, the readable one and one that
+ *   holds the shape in a property this version does not know, so they bind to the same records (#239).</li>
  * </ol>
  */
 class ScalarShapeCorpusTest {
@@ -55,23 +55,6 @@ class ScalarShapeCorpusTest {
     private static final List<String> ENVIRONMENTS = List.of(
             "PRODUCTION", "2", "+2", "0x2", "!!int 2", "!!str 2", "!!float 2", "\"2\"", "production", "~", "7",
             "02", "002", "010");
-
-    /**
-     * Numbers with a leading zero, which YAML reads as octal ({@code 010} is 8) and the generator writes back
-     * quoted, as a string. In a known field of a readable entry the rewrite writes the field's bound value
-     * instead, so it binds as before; anywhere else its type is unknown and the write refuses (#231).
-     */
-    private static final List<String> LEADING_ZERO = List.of("007", "010", "02", "002");
-
-    /**
-     * Shapes outside the plain tree a rewrite may write back: an explicit tag, YAML's own included, or an anchor.
-     * The generator writes neither, so a rewrite could change how the entry binds ({@code environment: !!float 2}
-     * would become the readable {@code 2}); writes refuse instead and leave the file as it was (#231, owner
-     * decisions: option 3, then the allowlist).
-     */
-    private static final List<String> NOT_PLAIN = List.of(
-            "!!float 1", "!!int 7", "!!str 3", "!!bool yes", "!!null ''", "!!binary AQI=", "&anchor 1.10",
-            "!!str 5", "!!int 2", "!!str 2", "!!float 2", "! 3");
 
     static Stream<Arguments> shapes() {
         return Stream.of(
@@ -120,31 +103,13 @@ class ScalarShapeCorpusTest {
         assertEquals(expected == null ? List.of() : List.of(expected), store.findAll());
         assertEquals(expected == null ? 2 : 1, store.invalidEntries().size());
 
-        // 2. A save of another payer leaves both entries as they were, or refuses where it cannot.
-        if (LEADING_ZERO.contains(shape)) {
-            // The unknown field's type is unknown, so a rewrite refuses; with the readable entry alone, it goes
-            // ahead and the entry binds as before (or refuses, where the entry is not readable).
-            assertRefuses(store, file);
-            Files.writeString(file, readable);
-            FileBasedConnectionStore alone = new FileBasedConnectionStore(file);
-            if (expected == null) {
-                assertRefuses(alone, file);
-                return;
-            }
-            alone.save(other());
-            alone.delete("PAYER-NEW", Environment.SANDBOX);
-            assertEquals(List.of(expected), new FileBasedConnectionStore(file).findAll());
-            return;
-        }
-        if (NOT_PLAIN.contains(shape)) {
-            assertRefuses(store, file);
-            return;
-        }
+        // 2. A save of another payer leaves both entries as they were.
         JsonNode before = nodes(file);
         List<FileBasedConnectionStore.InvalidEntry> invalidBefore = store.invalidEntries();
-        store.save(ConnectionRecord.builder().payerId("PAYER-NEW").environment(Environment.SANDBOX)
-                .baseUrl("https://new.example/r4").authType(AuthType.NONE).build());
+        store.save(other());
 
+        assertTrue(Files.readString(file).startsWith(readable + unknown + "- payerId: \"PAYER-NEW\"\n"),
+                Files.readString(file));
         JsonNode after = nodes(file);
         assertEquals(before.get(0), after.get(0));
         assertEquals(before.get(1), after.get(1));
@@ -159,18 +124,12 @@ class ScalarShapeCorpusTest {
                 .baseUrl("https://new.example/r4").authType(AuthType.NONE).build();
     }
 
-    private static void assertRefuses(FileBasedConnectionStore store, Path file) throws Exception {
-        byte[] bytes = Files.readAllBytes(file);
-        assertThrows(RouterException.class, () -> store.save(other()));
-        assertArrayEquals(bytes, Files.readAllBytes(file));
-    }
-
     /**
-     * An anchor and its alias read as the oracle read them. Neither is in the plain tree a rewrite may write back,
-     * so a save of another payer refuses and leaves the bytes unchanged (#231, owner decision: allowlist).
+     * An anchor and its alias read as the oracle read them, before and after a save of another payer. Deleting the
+     * anchor's entry would leave the alias without it, so that refuses and leaves the bytes unchanged (#239).
      */
     @Test
-    void anAnchorAndAnAliasBindAsBeforeAndRefuseARewrite(@TempDir Path dir) throws Exception {
+    void anAnchorAndAnAliasBindAsBeforeAndSurviveARewrite(@TempDir Path dir) throws Exception {
         String yaml = """
                 - payerId: "PAYER-A"
                   environment: "PRODUCTION"
@@ -191,7 +150,10 @@ class ScalarShapeCorpusTest {
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
 
         assertEquals(expected, store.findAll());
-        assertRefuses(store, file);
-        assertEquals(expected, new FileBasedConnectionStore(file).findAll());
+        assertThrows(RouterException.class, () -> store.delete("PAYER-A", Environment.PRODUCTION));
+        assertEquals(yaml, Files.readString(file));
+        store.save(other());
+        assertTrue(Files.readString(file).startsWith(yaml + "- payerId: \"PAYER-NEW\"\n"), Files.readString(file));
+        assertEquals(expected, new FileBasedConnectionStore(file).findAll().subList(0, 2));
     }
 }

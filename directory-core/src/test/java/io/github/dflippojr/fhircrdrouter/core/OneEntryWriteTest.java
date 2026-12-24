@@ -1,17 +1,29 @@
 package io.github.dflippojr.fhircrdrouter.core;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.SerializationFeature;
+import com.fasterxml.jackson.dataformat.yaml.YAMLFactory;
+import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
+import java.io.IOException;
+import java.io.OutputStream;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.List;
+import java.util.function.Consumer;
+import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -142,5 +154,264 @@ class OneEntryWriteTest {
 
         store.delete("PAYER-NEW", Environment.PRODUCTION);
         assertEquals(text + "\n", Files.readString(file));
+    }
+
+    private static final String OK_ENTRY = InvalidEntryIsolationTest.OK_ENTRY;
+
+    /** The write must refuse, naming {@code part}, and leave the file as it was with no temporary file next to it. */
+    private static void assertRefuses(Path file, Consumer<FileBasedConnectionStore> write, String part) throws Exception {
+        String text = Files.readString(file);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+        RouterException e = assertThrows(RouterException.class, () -> write.accept(store));
+        assertTrue(e.getMessage().contains(part), e.getMessage());
+        assertUnchanged(file, text);
+    }
+
+    private static void assertUnchanged(Path file, String text) throws Exception {
+        assertEquals(text, Files.readString(file));
+        try (Stream<Path> files = Files.list(file.getParent())) {
+            assertEquals(List.of(file), files.toList());
+        }
+    }
+
+    /**
+     * An alias stands for the last anchor of its name before it. Only the entry with that anchor is held in place: with
+     * it gone, the alias would silently take the earlier entry's value, and no parser would report it.
+     */
+    @Test
+    void onlyTheAnchorAnAliasStandsForIsHeld(@TempDir Path dir) throws Exception {
+        String one = entryWith("PAYER-1", "futureRule: &x 1");
+        String two = entryWith("PAYER-2", "futureRule: &x 2");
+        String three = entryWith("PAYER-3", "futureRule: *x");
+        Path file = write(dir, one + two + three);
+
+        assertRefuses(file, store -> store.delete("PAYER-2", Environment.PRODUCTION),
+                "entry 1 (payerId=PAYER-2 environment=PRODUCTION), the entry itself (its YAML anchor is used by entry 2"
+                        + " (payerId=PAYER-3 environment=PRODUCTION))");
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+        store.delete("PAYER-1", Environment.PRODUCTION);
+        assertEquals(two + three, Files.readString(file));
+        store.delete("PAYER-3", Environment.PRODUCTION);
+        assertEquals(two, Files.readString(file));
+    }
+
+    private static String entryWith(String payerId, String field) {
+        return OK_ENTRY.replace("PAYER-OK", payerId) + "  " + field + "\n";
+    }
+
+    /** With no line end after it, a block scalar ends without one; a new entry's line would add it to the value. */
+    @ParameterizedTest
+    @ValueSource(strings = {"|", ">", "|+"})
+    void anAppendThatWouldChangeTheLastScalarRefuses(String style, @TempDir Path dir) throws Exception {
+        Path file = write(dir, OK_ENTRY + "  contactInfo: " + style + "\n    SENTINEL");
+
+        assertRefuses(file, store -> store.save(record("PAYER-NEW", "https://new.example/r4")),
+                "entry 0 (payerId=PAYER-OK environment=PRODUCTION) would not read back as it was");
+    }
+
+    /** A second document is refused before the text is looked at, even one that is no YAML. */
+    @Test
+    void aBrokenSecondDocumentRefuses(@TempDir Path dir) throws Exception {
+        Path file = write(dir, OK_ENTRY + "---\n- [\n");
+
+        assertRefuses(file, store -> store.save(record("PAYER-NEW", "https://new.example/r4")),
+                "the document itself (a second YAML document)");
+    }
+
+    /** What follows a deleted entry must not become part of the block scalar before it. */
+    @ParameterizedTest
+    @ValueSource(strings = {"|+\n    kept\n@\n# next\n", "|\n    clipped\n@    # as deep as the scalar\n"})
+    void aDeleteThatWouldGrowTheScalarBeforeItRefuses(String text, @TempDir Path dir) throws Exception {
+        String scalar = OK_ENTRY + "  contactInfo: " + text;
+        Path file = write(dir, scalar.replace("@", entryWith("PAYER-B", "tenant: t")));
+
+        assertRefuses(file, store -> store.delete("PAYER-B", Environment.PRODUCTION),
+                "entry 0 (payerId=PAYER-OK environment=PRODUCTION) would not read back as it was");
+    }
+
+    @Test
+    void deletingTheLastEntryLeavesAnEmptyList(@TempDir Path dir) throws Exception {
+        Path file = write(dir, "# head\n---\n" + OK_ENTRY + "\n# tail\n");
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+
+        store.delete("PAYER-OK", Environment.PRODUCTION);
+        assertEquals("# head\n---\n[]\n\n# tail\n", Files.readString(file));
+        assertEquals(List.of(), new FileBasedConnectionStore(file).findAll());
+
+        store.save(record("PAYER-NEW", "https://new.example/r4"));
+        between("# head\n---\n\n# tail\n- payerId: \"PAYER-NEW\"\n", "\n", Files.readString(file));
+    }
+
+    /** The list's own indentation holds for a new entry and a saved one, and a byte order mark stays first. */
+    @ParameterizedTest
+    @ValueSource(strings = {"", "\uFEFF"})
+    void anIndentedListKeepsItsIndentation(String mark, @TempDir Path dir) throws Exception {
+        String first = OK_ENTRY.replace("\n", "\n  ").stripTrailing() + "\n";
+        Path file = write(dir, mark + "  " + first + "  " + first.replace("PAYER-OK", "PAYER-B"));
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+
+        store.save(record("PAYER-NEW", "https://new.example/r4"));
+        store.save(record("PAYER-OK", "https://ok2.example/r4"));
+        String text = Files.readString(file);
+        assertTrue(text.startsWith(mark + "  - payerId: \"PAYER-OK\"\n    environment: \"PRODUCTION\"\n"), text);
+        assertTrue(text.contains("\n  - payerId: \"PAYER-NEW\"\n    displayName: null\n"), text);
+        store.delete("PAYER-OK", Environment.PRODUCTION);
+        assertTrue(Files.readString(file).startsWith(mark + "  - payerId: \"PAYER-B\"\n"), Files.readString(file));
+        assertEquals(List.of("PAYER-B", "PAYER-NEW"), new FileBasedConnectionStore(file).findAll().stream()
+                .map(ConnectionRecord::payerId).toList());
+    }
+
+    /** A document with no entry keeps its comments and markers; only the empty value itself is taken out. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "'# none yet@'                   | '# none yet@'            | ''",
+            "'# none yet'                    | '# none yet@'            | ''",
+            "'# a@---@# b@'                  | '# a@---@# b@'           | ''",
+            "'--- # a@'                      | '--- # a@'               | ''",
+            "'---@...@# b@'                  | '---@'                   | '...@# b@'",
+            "'# a@[]@# b@'                   | '# a@# b@'               | ''",
+            "'--- [] @'                      | '---@'                   | ''",
+            "'--- [] # a@'                   | '---  # a@'              | ''",
+            "'# a@[]'                        | '# a@'                   | ''",
+            "'[ # inside@]@...@'             | ''                       | '...@'",
+            "'null@'                         | ''                       | ''",
+            "'# a@~ # b@'                    | '# a@ # b@'              | ''",
+    })
+    void aFirstRecordKeepsTheCommentsOfAnEmptyFile(String text, String before, String after, @TempDir Path dir)
+            throws Exception {
+        Path file = write(dir, lines(text, "\n").replace('@', '\n'));
+
+        new FileBasedConnectionStore(file).save(record("PAYER-NEW", "https://new.example/r4"));
+
+        String entry = between(before.replace('@', '\n'), after.replace('@', '\n'), Files.readString(file));
+        assertTrue(entry.startsWith("- payerId: \"PAYER-NEW\"\n"), entry);
+        assertEquals(1, new FileBasedConnectionStore(file).findAll().size());
+    }
+
+    private static final String FLOW = """
+            # head
+            --- [{payerId: PAYER-A, environment: 2, baseUrl: "https://a.example/r4", authType: NONE, future: 1.10},
+             {payerId: PAYER-B, environment: 02, baseUrl: "https://b.example/r4", authType: NONE}] # note
+            # tail
+            """;
+
+    /** A list in flow style becomes one in block style; what stands around the list stays. */
+    @Test
+    void aFlowListIsWrittenAnewAsABlockList(@TempDir Path dir) throws Exception {
+        Path file = write(dir, FLOW);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+
+        store.save(record("PAYER-NEW", "https://new.example/r4"));
+
+        String text = Files.readString(file);
+        assertTrue(text.startsWith("# head\n---  # note\n# tail\n- payerId: \"PAYER-A\"\n"), text);
+        assertTrue(text.contains("future: 1.10\n"), text);
+        FileBasedConnectionStore reread = new FileBasedConnectionStore(file);
+        assertEquals(List.of("PAYER-B", "PAYER-NEW"), reread.findAll().stream().map(ConnectionRecord::payerId).toList());
+        assertEquals(Environment.PRODUCTION, reread.findAll().get(0).environment());
+        assertEquals("PAYER-A", reread.invalidEntries().get(0).payerId());
+    }
+
+    @Test
+    void aFlowListCanBeSavedOverAndEmptied(@TempDir Path dir) throws Exception {
+        Path file = write(dir, FLOW.replace(", future: 1.10", ""));
+        new FileBasedConnectionStore(file).save(record("PAYER-B", "https://b2.example/r4"));
+        assertEquals(List.of("https://a.example/r4", "https://b2.example/r4"), new FileBasedConnectionStore(file).findAll()
+                .stream().map(ConnectionRecord::baseUrl).toList());
+
+        write(dir, "[{payerId: PAYER-A, environment: 2, baseUrl: x, authType: NONE}]\n");
+        new FileBasedConnectionStore(file).delete("PAYER-A", Environment.PRODUCTION);
+        assertEquals("[]\n", Files.readString(file));
+    }
+
+    /** The owner's allowlist (#231) still holds where an entry is written anew, and in a flow list that is every one. */
+    @ParameterizedTest
+    @ValueSource(strings = {"!!float 1", "&a 1", "010"})
+    void aFlowListWithAnEntryThatIsNotPlainRefuses(String value, @TempDir Path dir) throws Exception {
+        Path file = write(dir, FLOW.replace("future: 1.10", "future: " + value));
+
+        assertRefuses(file, store -> store.save(record("PAYER-NEW", "https://new.example/r4")),
+                "entry 0 (payerId=PAYER-A environment=PRODUCTION), field future");
+        assertRefuses(file, store -> store.delete("PAYER-B", Environment.PRODUCTION),
+                "entry 0 (payerId=PAYER-A environment=PRODUCTION), field future");
+    }
+
+    /** A later entry with the saved key is dropped, and only its own lines go. */
+    @Test
+    void aLaterEntryWithTheSavedKeyIsDropped(@TempDir Path dir) throws Exception {
+        Path file = write(dir, OK_ENTRY + "# between\n" + A + OK_ENTRY + "# tail\n");
+
+        new FileBasedConnectionStore(file).save(record("PAYER-OK", "https://saved.example/r4"));
+
+        String entry = between("", "# between\n" + A + "# tail\n", Files.readString(file));
+        assertTrue(entry.contains("https://saved.example/r4"), entry);
+        assertFalse(entry.contains("ok.example"), entry);
+    }
+
+    /** A YAML mapper like the store's own whose writer can be made to go wrong. */
+    private abstract static class BrokenWriter extends ObjectMapper {
+        BrokenWriter() {
+            super(new YAMLFactory());
+            registerModule(new JavaTimeModule());
+            disable(SerializationFeature.WRITE_DATES_AS_TIMESTAMPS);
+        }
+
+        @Override
+        public abstract void writeValue(OutputStream out, Object value) throws IOException;
+    }
+
+    @Test
+    void aFailureWhileTheEntryIsWrittenKeepsTheFile(@TempDir Path dir) throws Exception {
+        Path file = write(dir, FILE);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file, new BrokenWriter() {
+            @Override
+            public void writeValue(OutputStream out, Object value) throws IOException {
+                out.write("---\n- payerId: [".getBytes(StandardCharsets.UTF_8));
+                throw new IOException("synthetic disk full");
+            }
+        });
+
+        UncheckedIOException e = assertThrows(UncheckedIOException.class,
+                () -> store.save(record("PAYER-NEW", "https://new.example/r4")));
+
+        assertEquals("synthetic disk full", e.getCause().getMessage());
+        assertUnchanged(file, FILE);
+    }
+
+    /** The new text is parsed before it replaces the file: wrong or broken text for the entry never gets there. */
+    @ParameterizedTest
+    @CsvSource(delimiter = '|', value = {
+            "'- payerId: OTHER@'       | the saved entry would not read back as it was meant",
+            "'- a: 1@- b: 2@'          | the new text would not read back as the same list",
+            "'- a: 1@---@- b: 2@'      | the new text would not read back as the same list",
+    })
+    void textThatDoesNotReadBackIsNeverStored(String yaml, String reason, @TempDir Path dir) throws Exception {
+        Path file = write(dir, FILE);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file, writing(yaml.replace('@', '\n')));
+
+        RouterException e = assertThrows(RouterException.class,
+                () -> store.save(record("PAYER-NEW", "https://new.example/r4")));
+
+        assertTrue(e.getMessage().contains(reason), e.getMessage());
+        assertUnchanged(file, FILE);
+    }
+
+    @Test
+    void textThatIsNoYamlIsNeverStored(@TempDir Path dir) throws Exception {
+        Path file = write(dir, FILE);
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file, writing("- payerId: [\n"));
+
+        assertThrows(UncheckedIOException.class, () -> store.save(record("PAYER-B", "https://new.example/r4")));
+
+        assertUnchanged(file, FILE);
+    }
+
+    private static ObjectMapper writing(String yaml) {
+        return new BrokenWriter() {
+            @Override
+            public void writeValue(OutputStream out, Object value) throws IOException {
+                out.write(yaml.getBytes(StandardCharsets.UTF_8));
+            }
+        };
     }
 }

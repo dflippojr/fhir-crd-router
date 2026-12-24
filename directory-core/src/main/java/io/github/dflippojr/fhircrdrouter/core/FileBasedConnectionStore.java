@@ -19,6 +19,7 @@ import io.github.dflippojr.fhircrdrouter.core.internal.AtomicFiles;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.UncheckedIOException;
+import java.nio.charset.CharacterCodingException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.AccessDeniedException;
 import java.nio.file.Files;
@@ -26,12 +27,16 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.SortedSet;
+import java.util.TreeSet;
 import java.util.concurrent.locks.ReentrantReadWriteLock;
 
 /**
  * Default v1 {@link ConnectionStore}: connection records as a flat YAML
- * list on disk. Whole-file read + rewrite on every mutation — fine for a
+ * list on disk. Whole-file read + write on every mutation — fine for a
  * handful to a few hundred payer records; not meant to scale beyond that.
  *
  * <p>Each write goes to a temporary file ({@code <name>.*.tmp}) in the same
@@ -72,24 +77,20 @@ import java.util.concurrent.locks.ReentrantReadWriteLock;
  * {@link #findByPayerId} and {@link #invalidEntries()} see it. A file that is
  * not YAML, or not a list, still fails every read.
  *
- * <p>Writes are lossless at node level: every entry {@link #save} or
- * {@link #delete} does not touch is written back as it was read, readable or
- * not, with any field this version does not know. {@code save} lays the
- * record's fields over its key's stored node, in place, so a newer field on
- * that entry survives an older writer's update, and appends a new key at the
- * end. {@code delete} removes every entry with the key, including an unreadable
- * one, which is how the API clears it. YAML comments and formatting are not
- * kept by a rewrite. A rewrite writes an entry back only while its tree is
- * plain: mappings, sequences and scalars, with no anchor, alias, explicit tag
- * or duplicate key (#231, owner decision). The YAML writer cannot keep any of
- * those, and losing one can change how the entry binds
- * ({@code environment: !!float 2} would become the readable {@code 2}) or
- * break a newer reader (a {@code @JsonIdentityInfo} alias would become a
- * string). While an entry to be written holds one, writes refuse and name the
- * entry and field; a tag on the list itself, or a second YAML document (also after a null
- * first one), refuses them for the whole file. A number with a leading zero, which YAML reads as
- * octal and the writer would quote, is written as its field's bound value in a
- * readable entry, and refused where its type is unknown.
+ * <p><b>A write changes only the text of its own entry (#239).</b> In a list in block style, {@link #save} and
+ * {@link #delete} copy every other entry, comment and blank line as it stands. {@code save} lays the record's
+ * fields over its key's stored node, in place, so a newer field on that entry survives an older writer's update,
+ * and appends a new key at the end of the list. {@code delete} removes every entry with the key, including an
+ * unreadable one, which is how the API clears it. The saved entry is written anew by the YAML generator, so it
+ * loses its own comments and quoting. An entry written anew must be a plain tree: mappings, sequences and
+ * scalars, with no anchor, alias, explicit tag or duplicate key (#231, owner decision). The generator cannot
+ * keep any of those, and losing one can change how the entry binds or break a newer reader. A list in flow style
+ * ({@code [{...}]}) is written anew as a whole, as a list in block style, so there the rule holds for every entry.
+ *
+ * <p>A write refuses with a {@link RouterException}, and the file is unchanged, when it would break the file: a
+ * value outside the plain tree in an entry written anew, an entry whose anchor another entry uses, a tag or
+ * anchor on the list itself, or a second YAML document. The new text is also parsed before it replaces the file,
+ * and the write refuses unless every entry reads back as it was, or as it was meant.
  *
  * <p><b>Single-process assumption:</b> there is no cross-process file lock.
  * One process (and ideally one store instance) must own the file; concurrent
@@ -199,7 +200,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
     /**
      * Writes the record over its key's stored entry, in place, or appends it when the key has none.
      * The record's fields are laid over the stored entry's node, so a property this version does not
-     * know survives the update (#231). Every other entry, readable or not, is written back as read.
+     * know survives the update (#231). The text of every other entry stays as it is (#239).
      * A later entry with the same key is dropped, as before.
      */
     @Override
@@ -207,30 +208,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         lock.writeLock().lock();
         try {
             Snapshot snapshot = readAll();
-            List<Entry> entries = snapshot.entries;
-            ObjectNode known = mapper.valueToTree(record);
-            List<JsonNode> nodes = new ArrayList<>();
-            List<String> refusals = snapshot.refusals();
-            boolean placed = false;
-            for (int index = 0; index < entries.size(); index++) {
-                Entry entry = entries.get(index);
-                JsonNode node;
-                if (!entry.hasKey(record.payerId(), record.environment())) {
-                    node = entry.node;
-                } else if (!placed) {
-                    node = overlay(entry.node, known);
-                    placed = true;
-                } else {
-                    continue;
-                }
-                // The saved entry's known fields come from the saved record; an untouched entry's from its own.
-                nodes.add(prepare(index, entry, node, node == entry.node ? entry.record() : record, refusals));
-            }
-            if (!placed) {
-                nodes.add(known);
-            }
-            refuseUnwritable(refusals);
-            writeAll(nodes);
+            write(snapshot, snapshot.withKey(record.payerId(), record.environment()), record);
         } finally {
             lock.writeLock().unlock();
         }
@@ -238,28 +216,19 @@ public final class FileBasedConnectionStore implements ConnectionStore {
 
     /**
      * Removes every stored entry with this key, including one this version cannot read, which makes
-     * delete the way to clear a broken entry through the API (#231). Other entries are written back as
-     * read.
+     * delete the way to clear a broken entry through the API (#231). The text of every other entry stays as it
+     * is (#239).
      */
     @Override
     public void delete(String payerId, Environment environment) {
         lock.writeLock().lock();
         try {
             Snapshot snapshot = readAll();
-            List<Entry> entries = snapshot.entries;
-            List<JsonNode> kept = new ArrayList<>();
-            List<String> refusals = snapshot.refusals();
-            for (int index = 0; index < entries.size(); index++) {
-                Entry entry = entries.get(index);
-                if (!entry.hasKey(payerId, environment)) {
-                    kept.add(prepare(index, entry, entry.node, entry.record(), refusals));
-                }
-            }
+            SortedSet<Integer> touched = snapshot.withKey(payerId, environment);
             // No match: leave the file alone, so a no-op delete neither creates it nor
             // risks a refused replace on Windows.
-            if (kept.size() != entries.size()) {
-                refuseUnwritable(refusals);
-                writeAll(kept);
+            if (!touched.isEmpty()) {
+                write(snapshot, touched, null);
             }
         } finally {
             lock.writeLock().unlock();
@@ -267,8 +236,67 @@ public final class FileBasedConnectionStore implements ConnectionStore {
     }
 
     /**
-     * The node to write for one entry. The YAML generator cannot write every value back as it was read
-     * (#231), so a value it would change is handled before anything is written:
+     * One entry of the file a write leaves behind: the stored entry it comes from (null for a new or a saved one),
+     * and the node whose text the write puts there (null where the stored text stays).
+     */
+    private record Planned(Integer stored, JsonNode node) { }
+
+    /**
+     * Replaces the touched entries by {@code saved}, or removes them where it is null. A list in block style keeps
+     * the text of every entry the write does not touch; any other list ({@code [{...}]}) is written anew from the
+     * tree, so there each entry must be one the YAML generator can write back.
+     */
+    private void write(Snapshot snapshot, SortedSet<Integer> touched, ConnectionRecord saved) {
+        List<String> refusals = snapshot.refusals();
+        refuseUnwritable(refusals); // first, since a second document may not even be YAML
+        StoredText text = textOf(snapshot);
+        List<Planned> planned = new ArrayList<>();
+        ObjectNode known = saved == null ? null : mapper.valueToTree(saved);
+        for (int index = 0; index < snapshot.entries.size(); index++) {
+            Entry entry = snapshot.entries.get(index);
+            if (!touched.contains(index)) {
+                planned.add(new Planned(index, text.isBlockList() ? null
+                        : prepare(index, entry, entry.node, entry.record(), refusals)));
+                refuseLostAnchors(snapshot, touched, index, text.anchorOwners(index), refusals);
+            } else if (known != null && index == touched.first()) {
+                planned.add(new Planned(null, prepare(index, entry, overlay(entry.node, known), saved, refusals)));
+            }
+        }
+        if (known != null && touched.isEmpty()) {
+            planned.add(new Planned(null, known));
+        }
+        refuseUnwritable(refusals);
+        writeAll(snapshot, text, touched, planned);
+    }
+
+    /** An alias keeps its meaning only while the entry with its anchor stays as it is. */
+    private static void refuseLostAnchors(Snapshot snapshot, SortedSet<Integer> touched, int index, Set<Integer> owners,
+                                          List<String> refusals) {
+        for (int owner : owners) {
+            if (touched.contains(owner)) {
+                refusals.add(where(owner, snapshot.entries.get(owner), "") + " (its YAML anchor is used by "
+                        + name(index, snapshot.entries.get(index)) + ")");
+            }
+        }
+    }
+
+    /** The file's text with the place of each entry. The bytes have been parsed, so a failure here is a refusal. */
+    private StoredText textOf(Snapshot snapshot) {
+        try {
+            return StoredText.of(isBlank(snapshot.bytes) ? new byte[0] : snapshot.bytes);
+        } catch (CharacterCodingException e) {
+            throw refusal("its bytes are not valid UTF-8, so they cannot be copied as they are");
+        }
+    }
+
+    private RouterException refusal(String reason) {
+        return new RouterException("Refusing to write connection store at " + path + ": " + reason
+                + ". Edit the file by hand first.");
+    }
+
+    /**
+     * The node to write for one entry whose text is written anew. The YAML generator cannot write every value back
+     * as it was read (#231), so a value it would change is handled before anything is written:
      * <ul>
      *   <li>a value outside the plain tree (an anchor, an alias, an explicit tag such as
      *   {@code environment: !!float 2} or a type id such as {@code futurePolicy: !<limit>}, or a duplicate key,
@@ -305,18 +333,19 @@ public final class FileBasedConnectionStore implements ConnectionStore {
     }
 
     private static String where(int index, Entry entry, String field) {
-        return "entry " + index + " (payerId=" + entry.payerId() + " environment="
-                + (entry.environment() == null ? "(unreadable)" : entry.environment()) + "), "
-                + (field.isEmpty() ? "the entry itself" : "field " + field);
+        return name(index, entry) + ", " + (field.isEmpty() ? "the entry itself" : "field " + field);
     }
 
-    /** Refuses the write, before anything is written, when an entry holds a value it cannot write back. */
+    private static String name(int index, Entry entry) {
+        return "entry " + index + " (payerId=" + entry.payerId() + " environment="
+                + (entry.environment() == null ? "(unreadable)" : entry.environment()) + ")";
+    }
+
+    /** Refuses the write, before anything is written, when it would lose or change a value it cannot write back. */
     private void refuseUnwritable(List<String> refusals) {
         if (!refusals.isEmpty()) {
-            throw new RouterException("Refusing to write connection store at " + path + ": a rewrite writes back"
-                    + " only plain YAML (no anchor, alias, explicit tag or duplicate key) and cannot write these"
-                    + " values back as they were read: " + String.join("; ", refusals)
-                    + ". Edit them in the file by hand first.");
+            throw refusal("an entry that is written anew can hold only plain YAML (no anchor, alias, explicit tag or"
+                    + " duplicate key), and this write would lose or change: " + String.join("; ", refusals));
         }
     }
 
@@ -374,11 +403,13 @@ public final class FileBasedConnectionStore implements ConnectionStore {
      * a whole.
      */
     private Snapshot parse(byte[] bytes) throws IOException {
-        // The tree is what a rewrite writes back; StoredYaml keeps each unquoted scalar as it was spelled.
         if (!hasContent(bytes)) {
             return bind(bytes, List.of(), null); // blanks and comments only: no document at all
         }
-        StoredYaml.Document document = mapper.readValue(bytes, StoredYaml.Document.class);
+        return snapshot(bytes, mapper.readValue(bytes, StoredYaml.Document.class));
+    }
+
+    private Snapshot snapshot(byte[] bytes, StoredYaml.Document document) throws IOException {
         // A null document (null, ~) never reaches the deserializer: readValue answers it as null.
         JsonNode root = document == null ? null : document.root();
         if (root == null) {
@@ -415,7 +446,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             ConnectionRecord record = bound.get(index).value();
             if (record != null) {
                 records.add(record);
-                entries.add(new Entry(node, record.payerId(), record.environment(), record));
+                entries.add(new Entry(node, record.payerId(), record.environment(), record, null));
                 continue;
             }
             if (payerIds == null) {
@@ -428,7 +459,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             InvalidEntry entry = new InvalidEntry(index, payerId == null ? null : payerId.payerId,
                     environment == null ? null : environment.environment, bound.get(index).problem());
             invalid.add(entry);
-            entries.add(new Entry(node, entry.payerId(), entry.environment(), null));
+            entries.add(new Entry(node, entry.payerId(), entry.environment(), null, entry.problem()));
         }
         return new Snapshot(bytes, List.copyOf(entries), List.copyOf(records), List.copyOf(invalid), unwritable);
     }
@@ -501,7 +532,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
      * otherwise fail.
      */
     private boolean hasContent(byte[] bytes) throws IOException {
-        if (new String(bytes, StandardCharsets.UTF_8).isBlank()) {
+        if (isBlank(bytes)) {
             return false;
         }
         try (JsonParser parser = mapper.createParser(bytes)) {
@@ -509,7 +540,11 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         }
     }
 
-    private void writeAll(List<JsonNode> nodes) {
+    private static boolean isBlank(byte[] bytes) {
+        return new String(bytes, StandardCharsets.UTF_8).isBlank();
+    }
+
+    private void writeAll(Snapshot snapshot, StoredText text, SortedSet<Integer> touched, List<Planned> planned) {
         Path dir = path.toAbsolutePath().getParent();
         Path tmp = null;
         try {
@@ -519,14 +554,13 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             AtomicFiles.sweepOrphanedTemps(dir, path, sweepDeleter);
             tmp = AtomicFiles.createOwnerOnlyTempNextTo(tempFiles, path);
             mirrorPermissions(tmp);
-            ByteArrayOutputStream buffer = new ByteArrayOutputStream();
-            ArrayNode list = mapper.createArrayNode();
-            list.addAll(nodes);
-            mapper.writeValue(buffer, list);
-            byte[] bytes = buffer.toByteArray();
-            // Bound before the replace, so a binding failure cannot report a write that already happened.
-            // What was written is a plain tree, so the written file has nothing a later write must refuse.
-            Snapshot written = bind(bytes, nodes, null);
+            String generated = generate(planned);
+            // Blanks hold nothing to keep, and a tab among them is no YAML in front of an entry.
+            byte[] bytes = isBlank(snapshot.bytes) ? generated.getBytes(StandardCharsets.UTF_8)
+                    : text.replace(touched, generated.replaceFirst("^---\n", ""));
+            // Parsed before the replace, so a write that would break the file never happens.
+            Snapshot written = parseWritten(bytes);
+            refuseUnlessAsPlanned(snapshot, text, written, planned);
             AtomicFiles.writeDurably(tmp, bytes);
             try {
                 AtomicFiles.replace(tmp, path, mover);
@@ -541,6 +575,67 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         } finally {
             AtomicFiles.deleteQuietly(tmp);
         }
+    }
+
+    /** The planned nodes as the YAML generator writes them, a list in block style; empty where there are none. */
+    private String generate(List<Planned> planned) throws IOException {
+        List<JsonNode> nodes = planned.stream().map(Planned::node).filter(Objects::nonNull).toList();
+        if (nodes.isEmpty()) {
+            return "";
+        }
+        ByteArrayOutputStream buffer = new ByteArrayOutputStream();
+        ArrayNode list = mapper.createArrayNode();
+        list.addAll(nodes);
+        mapper.writeValue(buffer, list);
+        return buffer.toString(StandardCharsets.UTF_8);
+    }
+
+    /** Parses the bytes a write is about to store, as a read of the file would. They always hold a list. */
+    private Snapshot parseWritten(byte[] bytes) throws IOException {
+        try (JsonParser parser = mapper.createParser(bytes)) {
+            return snapshot(bytes, mapper.readValue(parser, StoredYaml.Document.class));
+        }
+    }
+
+    /**
+     * The last check before the file is replaced (#239): the new text must read back as the write meant it. An
+     * entry whose text stays has the same YAML events and binds as before; an entry written anew has the node that
+     * was meant. This refuses what no rule names, such as a line end that a new entry adds to a block scalar at the
+     * end of the file, or a blank line that joins one ({@code |+}) once the entry between them is gone.
+     */
+    private void refuseUnlessAsPlanned(Snapshot before, StoredText textBefore, Snapshot after, List<Planned> planned) {
+        if (after.unwritable != null || after.entries.size() != planned.size()) {
+            throw refusal("the new text would not read back as the same list");
+        }
+        StoredText textAfter = textOf(after);
+        for (int index = 0; index < planned.size(); index++) {
+            Planned plan = planned.get(index);
+            Entry now = after.entries.get(index);
+            boolean same = plan.node() == null
+                    ? textAfter.events(index).equals(textBefore.events(plan.stored()))
+                    : now.node.equals(plan.node());
+            if (!same || !(plan.stored() == null || bindsAlike(before.entries.get(plan.stored()), now))) {
+                throw refusal(plan.stored() == null ? "the saved entry would not read back as it was meant"
+                        : name(plan.stored(), before.entries.get(plan.stored())) + " would not read back as it was,"
+                                + " for example because a block scalar would take in the text next to it");
+            }
+        }
+    }
+
+    /**
+     * Whether two readings of one entry have the same key, problem and record. {@code createdAt} and
+     * {@code updatedAt} are left out: a record with none takes the time of the read, and where the entry has them
+     * its events or node are compared too.
+     */
+    private boolean bindsAlike(Entry before, Entry now) {
+        return Objects.equals(before.payerId(), now.payerId()) && before.environment() == now.environment()
+                && Objects.equals(before.problem(), now.problem())
+                && withoutTimes(before.record()).equals(withoutTimes(now.record()));
+    }
+
+    private JsonNode withoutTimes(ConnectionRecord record) {
+        JsonNode node = mapper.valueToTree(record);
+        return node instanceof ObjectNode object ? object.remove(List.of("createdAt", "updatedAt")) : node;
     }
 
     /**
@@ -561,9 +656,10 @@ public final class FileBasedConnectionStore implements ConnectionStore {
 
     /**
      * One item of the stored list: its node as read, never modified, its key, which is null where this
-     * version cannot read it, and the record it binds to, or null when it does not bind.
+     * version cannot read it, and the record it binds to, or null when it does not bind, with the problem.
      */
-    private record Entry(JsonNode node, String payerId, Environment environment, ConnectionRecord record) {
+    private record Entry(JsonNode node, String payerId, Environment environment, ConnectionRecord record,
+                         String problem) {
         boolean hasKey(String otherPayerId, Environment otherEnvironment) {
             // A null payerId or environment matched nothing before #231 and must not throw, nor match an entry
             // whose payerId or environment this version cannot read.
@@ -592,6 +688,17 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             this.records = records;
             this.invalid = invalid;
             this.unwritable = unwritable;
+        }
+
+        /** The indexes of the entries with this key, which a write of the key is about. */
+        SortedSet<Integer> withKey(String payerId, Environment environment) {
+            SortedSet<Integer> indexes = new TreeSet<>();
+            for (int index = 0; index < entries.size(); index++) {
+                if (entries.get(index).hasKey(payerId, environment)) {
+                    indexes.add(index);
+                }
+            }
+            return indexes;
         }
 
         /** The refusals a write starts from: the document's own, if any. */

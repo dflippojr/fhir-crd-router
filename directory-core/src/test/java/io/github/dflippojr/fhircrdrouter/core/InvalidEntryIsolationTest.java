@@ -497,10 +497,11 @@ class InvalidEntryIsolationTest {
 
     /**
      * A {@code !!binary} value is read as binary, but it carries an explicit tag, which is outside the plain tree
-     * a rewrite may write back (#231, owner decision: allowlist): a save of another payer refuses, bytes unchanged.
+     * that may be written anew (#231, owner decision: allowlist): a save over its entry refuses, bytes unchanged. A
+     * save of another payer keeps the entry's text (#239).
      */
     @Test
-    void aBinaryValueRefusesARewrite(@TempDir Path dir) throws Exception {
+    void aBinaryValueIsKeptOrRefused(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -513,11 +514,12 @@ class InvalidEntryIsolationTest {
         assertTrue(nodes(file).get(0).get("futureBytes").isBinary());
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
 
-        RouterException e = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-NEW").build()));
+        RouterException e = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-BAD").build()));
 
         assertTrue(e.getMessage().contains("entry 0 (payerId=PAYER-BAD environment=PRODUCTION), field futureBytes"),
                 e.getMessage());
         assertArrayEquals(bytes, Files.readAllBytes(file));
+        assertWritesToOthersKeep(file);
     }
 
     /**
@@ -570,14 +572,28 @@ class InvalidEntryIsolationTest {
         assertEquals(java.time.Instant.ofEpochSecond(1730000000L, 123456789L), record.lastVerifiedAt());
     }
 
+    /** A save of a new key and a delete of PAYER-OK, the file's last entry, keep the text of every other entry (#239). */
+    private static void assertWritesToOthersKeep(Path file) throws Exception {
+        String text = Files.readString(file);
+        assertTrue(text.endsWith(OK_ENTRY), text);
+
+        new FileBasedConnectionStore(file).save(recordFor("PAYER-NEW").build());
+        String saved = Files.readString(file);
+        assertTrue(saved.startsWith(text + "- payerId: \"PAYER-NEW\"\n"), saved);
+
+        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+        store.delete("PAYER-NEW", Environment.PRODUCTION);
+        store.delete("PAYER-OK", Environment.PRODUCTION);
+        assertEquals(text.substring(0, text.length() - OK_ENTRY.length()), Files.readString(file));
+    }
+
     /**
-     * The YAML generator writes no scalar tag, so a rewrite would turn {@code environment: !!float 2} (no enum
-     * index, so invalid) into {@code environment: 2}, which binds as {@code PRODUCTION}. A write that would
-     * drop a tag disagreeing with its plain text refuses, names the entry and leaves the bytes unchanged
-     * (#231, owner decision: option 3).
+     * The YAML generator writes no scalar tag, so writing the entry anew would turn {@code environment: !!float 2} (no
+     * enum index, so invalid) into {@code environment: 2}, which binds as {@code PRODUCTION}. A write to another entry
+     * keeps the tag, and the entry stays unreadable (#239; before, it refused: #231, owner decision, option 3).
      */
     @Test
-    void aWriteThatWouldDropADisagreeingTagRefusesAndLeavesTheBytesUnchanged(@TempDir Path dir) throws Exception {
+    void aWriteToAnotherEntryKeepsADisagreeingTag(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -585,21 +601,15 @@ class InvalidEntryIsolationTest {
                   baseUrl: "https://sentinel-base.example/r4"
                   authType: "NONE"
                 """ + OK_ENTRY);
-        byte[] before = Files.readAllBytes(file);
-        FileBasedConnectionStore store = new FileBasedConnectionStore(file);
+        assertEquals("https://ok.example/r4",
+                new PayerRouter(new FileBasedConnectionStore(file)).resolve("PAYER-OK").baseUrl());
 
-        RouterException onSave = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-NEW").build()));
-        RouterException onDelete = assertThrows(RouterException.class,
-                () -> store.delete("PAYER-OK", Environment.PRODUCTION));
+        assertWritesToOthersKeep(file);
 
-        for (RouterException e : List.of(onSave, onDelete)) {
-            assertTrue(e.getMessage().contains("entry 0"), e.getMessage());
-            assertTrue(e.getMessage().contains("payerId=PAYER-BAD"), e.getMessage());
-            assertTrue(e.getMessage().contains("field environment"), e.getMessage());
-            assertNoSentinel(e);
-        }
-        assertArrayEquals(before, Files.readAllBytes(file));
-        assertEquals("https://ok.example/r4", new PayerRouter(store).resolve("PAYER-OK").baseUrl());
+        FileBasedConnectionStore reread = new FileBasedConnectionStore(file);
+        assertEquals(List.of(new FileBasedConnectionStore.InvalidEntry(0, "PAYER-BAD", null, "MismatchedInputException")),
+                reread.invalidEntries());
+        assertNoSentinel(assertThrows(RouterException.class, () -> reread.findByPayerId("PAYER-BAD")));
     }
 
     /** A tag on a field the save sets is overwritten by the save, so it does not block the write. */
@@ -695,9 +705,12 @@ class InvalidEntryIsolationTest {
         assertEquals(List.of(before), new FileBasedConnectionStore(file).findAll());
     }
 
-    /** Where the type is unknown (an unreadable entry, or a field this version does not know), the write refuses. */
+    /**
+     * Where the type is unknown (a field this version does not know), a save over the entry refuses. A write to
+     * another entry keeps the number's text, in an unreadable entry too (#239).
+     */
     @Test
-    void aLeadingZeroNumberWhoseTypeIsUnknownRefusesTheWrite(@TempDir Path dir) throws Exception {
+    void aLeadingZeroNumberWhoseTypeIsUnknownIsKeptOrRefused(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -714,18 +727,13 @@ class InvalidEntryIsolationTest {
         byte[] bytes = Files.readAllBytes(file);
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
 
-        RouterException onSave = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-NEW").build()));
-        RouterException onDelete = assertThrows(RouterException.class,
-                () -> store.delete("PAYER-OK", Environment.PRODUCTION));
+        RouterException e = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-A").build()));
 
-        for (RouterException e : List.of(onSave, onDelete)) {
-            assertTrue(e.getMessage().contains("entry 0 (payerId=PAYER-BAD environment=PRODUCTION), field environment"),
-                    e.getMessage());
-            assertTrue(e.getMessage().contains("entry 1 (payerId=PAYER-A environment=PRODUCTION), field futureCount"),
-                    e.getMessage());
-            assertNoSentinel(e);
-        }
+        assertTrue(e.getMessage().contains("entry 1 (payerId=PAYER-A environment=PRODUCTION), field futureCount"),
+                e.getMessage());
+        assertNoSentinel(e);
         assertArrayEquals(bytes, Files.readAllBytes(file));
+        assertWritesToOthersKeep(file);
     }
 
     /**
@@ -772,27 +780,19 @@ class InvalidEntryIsolationTest {
     }
 
     /**
-     * A rewrite cannot keep a duplicate mapping key: the tree keeps one value, so an unrelated save would turn
-     * this unreadable entry (status INACTIVE, then a duplicate status ACTIVE) into a routable ACTIVE one. Writes
-     * refuse while an entry they would write holds one, name it and leave the bytes unchanged (#231).
+     * A tree keeps one value of a duplicate mapping key, so written anew this unreadable entry (status INACTIVE, then
+     * a duplicate status ACTIVE) would become a routable ACTIVE one (#231). A write to another entry keeps its text,
+     * and the entry stays unroutable (#239).
      */
     @Test
-    void aDuplicateKeyRefusesTheWriteAndTheEntryStaysUnroutable(@TempDir Path dir) throws Exception {
+    void aDuplicateKeySurvivesAWriteAndTheEntryStaysUnroutable(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, duplicateStatus(dir) + OK_ENTRY);
-        byte[] bytes = Files.readAllBytes(file);
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
         assertThrows(RouterException.class, () -> new PayerRouter(store).resolve("PAYER-DUP", Environment.PRODUCTION));
 
-        RouterException onSave = assertThrows(RouterException.class, () -> store.save(recordFor("PAYER-NEW").build()));
-        RouterException onDelete = assertThrows(RouterException.class,
-                () -> store.delete("PAYER-OK", Environment.PRODUCTION));
+        assertWritesToOthersKeep(file);
 
-        for (RouterException e : List.of(onSave, onDelete)) {
-            assertTrue(e.getMessage().contains("entry 0 (payerId=PAYER-DUP environment=PRODUCTION), field status"),
-                    e.getMessage());
-        }
-        assertArrayEquals(bytes, Files.readAllBytes(file));
         FileBasedConnectionStore reread = new FileBasedConnectionStore(file);
         assertThrows(RouterException.class, () -> new PayerRouter(reread).resolve("PAYER-DUP", Environment.PRODUCTION));
         assertEquals(1, reread.invalidEntries().size());
