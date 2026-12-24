@@ -250,10 +250,15 @@ public final class OAuth2TokenClient {
      * waits for a fetch while owning another only when a listener or credential provider makes a nested call.
      */
     private static boolean neverEnds(Flight flight, Thread current) {
-        for (Flight next = flight; next != null && !next.result().isDone(); next = WAITING_FOR.get(next.owner())) {
+        Flight next = flight;
+        while (next != null && !next.result().isDone()) {
             if (next.owner() == current) {
                 return true;
             }
+            Flight link = WAITING_FOR.get(next.owner());
+            // If the owner finished this fetch before the read above, the link may belong to a later call of its
+            // own, which does not hold this fetch up. If it is still running, the link was made inside it.
+            next = next.result().isDone() ? null : link;
         }
         return false;
     }

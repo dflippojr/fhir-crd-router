@@ -279,6 +279,35 @@ class NestedTokenFetchTest {
         assertEquals(2, tokenRequests.get());
     }
 
+    /** The same over three threads, each asking for the next one's token, so a cycle has more than one link. */
+    @Test
+    void threeThreadsThatWouldWaitForEachOthersFetchDoNotHang() throws Exception {
+        List<ConnectionRecord> records = Stream.of(0, 1, 2).map(i ->
+                TestRecords.oauth2(payer).payerId("PAYER-" + i).clientId("client-" + i).build()).toList();
+        AtomicReference<OAuth2TokenClient> tokens = new AtomicReference<>();
+        CyclicBarrier allFetching = new CyclicBarrier(3);
+        AtomicInteger refused = new AtomicInteger();
+        tokens.set(tokenClient(onToken(exchange -> {
+            awaitBarrier(allFetching);
+            int own = Integer.parseInt(exchange.payerId().substring("PAYER-".length()));
+            ConnectionRecord next = records.get((own + 1) % 3);
+            Throwable nested = outcome(() -> tokens.get().fetchAccessToken(next, SECRET));
+            if (nested != null) {
+                assertNestedCallRefused(nested, next);
+                refused.incrementAndGet();
+            }
+        })));
+
+        List<CompletableFuture<String>> calls = records.stream()
+                .map(record -> inThread(() -> tokens.get().fetchAccessToken(record, SECRET))).toList();
+
+        for (CompletableFuture<String> call : calls) {
+            assertTrue(call.get(10, TimeUnit.SECONDS).startsWith("token-"));
+        }
+        assertTrue(refused.get() >= 1, "refused=" + refused.get());
+        assertEquals(3, tokenRequests.get());
+    }
+
     /** Only a wait that could never end is refused: another record's fetch, on another thread, is still shared. */
     @Test
     void aNestedCallMayWaitForAnotherRecordsFetchOnAnotherThread() throws Exception {
