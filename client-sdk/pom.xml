@@ -18,6 +18,8 @@
   </description>
 
   <properties>
+    <!-- The manifest's Automatic-Module-Name (#232): a consumer's module-info may name it, so it must not change. -->
+    <automatic.module.name>io.github.dflippojr.fhircrdrouter.client</automatic.module.name>
     <!-- JaCoCo floor (see the parent pom): measured 2026-11-19 at 0.9924 line, 0.9612 branch. -->
     <jacoco.minimum.line>0.9824</jacoco.minimum.line>
     <jacoco.minimum.branch>0.9512</jacoco.minimum.branch>
@@ -51,6 +53,17 @@
 
   <build>
     <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <Automatic-Module-Name>${automatic.module.name}</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
       <plugin>
         <groupId>org.apache.maven.plugins</groupId>
         <artifactId>maven-surefire-plugin</artifactId>
