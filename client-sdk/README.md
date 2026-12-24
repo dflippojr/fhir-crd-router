@@ -423,8 +423,8 @@ reclamation is left to the JDK and is not immediate. An invalid replacement
 fails the initiating call without discarding the previously valid cache entry.
 
 To trust a sandbox's private CA, pass a trust store:
-`new CdsHooksClient(httpClient, credentials, trustStore)`. Connections without
-mutual TLS use the `HttpClient` you pass in, so set its `SSLContext` yourself
+`CdsHooksClient.builder(credentials).httpClient(httpClient).mtlsTrustStore(trustStore).build()`.
+Connections without mutual TLS use the `HttpClient` you pass in, so set its `SSLContext` yourself
 if those also need a custom trust store.
 
 Beyond that single 401 retry, the only retry is the opt-in `Retry-After` policy
@@ -502,20 +502,29 @@ response, so neither the OAuth2 401 refresh nor a policy retry on 429 or 503
 applies to it.
 
 ```java
-CdsHooksClient client = new CdsHooksClient(credentials,
-        Duration.ofSeconds(3),   // request timeout
-        Duration.ofSeconds(2)); // connect timeout
+CdsHooksClient client = CdsHooksClient.builder(credentials)
+        .requestTimeout(Duration.ofSeconds(3))
+        .connectTimeout(Duration.ofSeconds(2))
+        .build();
 
 // With a custom HTTP client and optional mTLS trust store:
-CdsHooksClient custom = new CdsHooksClient(httpClient, credentials, trustStore,
-        Duration.ofSeconds(3), Duration.ofSeconds(2));
+CdsHooksClient custom = CdsHooksClient.builder(credentials)
+        .httpClient(httpClient)
+        .mtlsTrustStore(trustStore)
+        .requestTimeout(Duration.ofSeconds(3))
+        .connectTimeout(Duration.ofSeconds(2))
+        .build();
 ```
 
 Both durations must be positive. A supplied `HttpClient` keeps its own connect
-timeout; set it on that client's builder. The custom constructor's connect
-timeout applies to SDK-built mutual TLS clients. Standalone `OAuth2TokenClient`
+timeout; set it on that client's own builder. `connectTimeout` then applies only to
+the mutual TLS clients the SDK builds. Standalone `OAuth2TokenClient`
 users can pass `(httpClient, requestTimeout)`; its existing constructor defaults
 to 10 seconds. Nothing is retried by default.
+
+The `CdsHooksClient` constructors and `CdsHooksClient.retryPolicy(...)` are
+deprecated and go away before 1.0. A built client does not change when its
+builder is changed or used again.
 
 ### Throttling and Retry-After
 
@@ -527,7 +536,9 @@ invalid value gives an empty `Optional`.
 Retry is **off by default**. To opt in, give the client a `RetryPolicy`:
 
 ```java
-client.retryPolicy(new RetryPolicy(2, Duration.ofSeconds(3)));
+CdsHooksClient client = CdsHooksClient.builder(credentials)
+        .retryPolicy(new RetryPolicy(2, Duration.ofSeconds(3)))
+        .build();
 // at most 2 throttled attempts per call, plus one re-authentication; at most 3 seconds of total waiting
 ```
 
@@ -543,20 +554,15 @@ waiting), so keep the limits small and prefer failing fast.
 
 ## Exchange logging and tracing
 
-Register a `PayerExchangeListener` through the timeout constructor. Existing
-constructors default to a no-op and need no changes:
+Register a `PayerExchangeListener` with the builder. The default does nothing:
 
 ```java
-CdsHooksClient client = new CdsHooksClient(credentials,
-        Duration.ofSeconds(3), Duration.ofSeconds(2),
-        exchange -> System.out.printf("%s %s %s status=%s %d ms%n",
+CdsHooksClient client = CdsHooksClient.builder(credentials)
+        .exchangeListener(exchange -> System.out.printf("%s %s %s status=%s %d ms%n",
                 exchange.phase(), exchange.method(), exchange.uri(),
                 exchange.statusCode().isPresent() ? exchange.statusCode().getAsInt() : "transport-error",
-                exchange.elapsed().toMillis()));
-
-// Also available with a custom client and optional mTLS trust store:
-CdsHooksClient custom = new CdsHooksClient(httpClient, credentials, trustStore,
-        Duration.ofSeconds(3), Duration.ofSeconds(2), listener);
+                exchange.elapsed().toMillis()))
+        .build();
 ```
 
 Each immutable `PayerExchange` identifies the `PayerCallPhase`, payer, environment,
@@ -657,13 +663,13 @@ startedAt, elapsed, optional statusCode and an `Outcome`. It never includes URIs
 bodies, headers, exceptions or messages, and holds no reference to the exchange.
 
 ```java
-CdsHooksClient audited = new CdsHooksClient(credentials,
-        Duration.ofSeconds(3), Duration.ofSeconds(2),
-        PayerExchangeListener.metadataOnly(m -> System.out.printf(
+CdsHooksClient audited = CdsHooksClient.builder(credentials)
+        .exchangeListener(PayerExchangeListener.metadataOnly(m -> System.out.printf(
                 "%s payer=%s env=%s %s attempt=%d start=%s status=%s %d ms %s%n",
                 m.phase(), m.payerId(), m.environment(), m.method(), m.attempt(), m.startedAt(),
                 m.statusCode().isPresent() ? m.statusCode().getAsInt() : "none",
-                m.elapsed().toMillis(), m.outcome())));
+                m.elapsed().toMillis(), m.outcome())))
+        .build();
 ```
 
 `Outcome` is `HTTP_SUCCESS` (2xx), `HTTP_ERROR` (any other status), `TIMEOUT`
