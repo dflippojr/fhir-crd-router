@@ -18,6 +18,8 @@
   </description>
 
   <properties>
+    <!-- The manifest's Automatic-Module-Name (#232): a consumer's module-info may name it, so it must not change. -->
+    <automatic.module.name>io.github.dflippojr.fhircrdrouter.core</automatic.module.name>
     <!-- JaCoCo floor (see the parent pom): measured 2026-12-24 on Linux at 0.9822 line, 0.9712 branch (#239). -->
     <jacoco.minimum.line>0.9722</jacoco.minimum.line>
     <jacoco.minimum.branch>0.9612</jacoco.minimum.branch>
@@ -42,4 +44,20 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <Automatic-Module-Name>${automatic.module.name}</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

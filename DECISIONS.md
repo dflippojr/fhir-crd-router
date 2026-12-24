@@ -666,6 +666,20 @@ fetch and wait forever, and so did every later caller.
   than the request timeout. A callback that hands the call to another thread
   and waits for it still hangs; the documentation forbids it.
 
+## Module names and internal packages before the first release (2026-12-24, #232)
+
+The owner accepted these on 2026-11-17.
+
+- **`Automatic-Module-Name` in each library jar, no `module-info.java`.** The
+  names are `io.github.dflippojr.fhircrdrouter.core`, `.credential.local` and
+  `.client`. Without them the module name would come from the jar's file name.
+  Add `module-info.java` only when a consumer uses the module path.
+- **`core.internal` and `client.internal` are not API.** Their
+  `package-info.java` says so, and the Javadoc leaves them out. Nothing stops a
+  class-path consumer from calling them.
+- **The stores stay in `directory-core`.** Split them out when a consumer needs
+  the client SDK without the stores.
+
 ## A write changes only its own entry's text (2026-12-24, #239)
 
 `FileBasedConnectionStore` used to rebuild the whole file from a tree on every

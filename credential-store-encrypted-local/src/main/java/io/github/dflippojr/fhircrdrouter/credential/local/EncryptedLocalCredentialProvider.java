@@ -55,7 +55,8 @@ import java.util.function.LongSupplier;
 import java.util.function.UnaryOperator;
 
 /**
- * Default, dependency-free {@link CredentialProvider}: each secret is
+ * Default, dependency-free
+ * {@link io.github.dflippojr.fhircrdrouter.core.CredentialProvider CredentialProvider}: each secret is
  * AES-256-GCM encrypted with a key generated on first use and stored
  * alongside the secrets file. This is a "good enough for a solo personal
  * project on your own machine" default, not a Vault/KMS replacement — swap
