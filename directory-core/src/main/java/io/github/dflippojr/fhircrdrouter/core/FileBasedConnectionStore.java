@@ -598,10 +598,17 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         return buffer.toString(StandardCharsets.UTF_8);
     }
 
-    /** Parses the bytes a write is about to store, as a read of the file would. They always hold a list. */
+    /**
+     * Parses the bytes a write is about to store, as a read of the file would. They always hold a list. Bytes no read
+     * could parse are refused, such as a file grown over the YAML parser's 3 MB limit. The parser's exception is not
+     * attached, since its message can quote a value.
+     */
     private Snapshot parseWritten(byte[] bytes) throws IOException {
         try (JsonParser parser = mapper.createParser(bytes)) {
             return snapshot(bytes, mapper.readValue(parser, StoredYaml.Document.class));
+        } catch (JsonProcessingException e) {
+            throw refusal("the new text could not be read back, for example because the file would be over the YAML"
+                    + " parser's limit of 3 MB");
         }
     }
 

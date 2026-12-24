@@ -89,7 +89,8 @@ A write refuses with a `RouterException`, and leaves the file as it was, when:
 - the new text, parsed before it replaces the file, would not read back as it
   should. This happens when a block scalar would take in the text next to it:
   adding an entry after a block scalar (`|` or `>`) with no line end at the end
-  of the file, or deleting the entry between a `|+` scalar and a blank line.
+  of the file, or deleting the entry between a `|+` scalar and a blank line. It
+  also happens when the file would grow over the YAML parser's 3 MB limit.
 
 The message names the entry and, where there is one, the field, never a value.
 

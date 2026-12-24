@@ -442,9 +442,41 @@ class OneEntryTest {
         Path file = write(dir, FILE);
         FileBasedConnectionStore store = new FileBasedConnectionStore(file, writing("- payerId: [\n"));
 
-        assertThrows(UncheckedIOException.class, () -> store.save(record("PAYER-B", "https://new.example/r4")));
+        RouterException e = assertThrows(RouterException.class,
+                () -> store.save(record("PAYER-B", "https://new.example/r4")));
 
+        assertTrue(e.getMessage().contains("the new text could not be read back"), e.getMessage());
         assertUnchanged(file, FILE);
+    }
+
+    /** The YAML parser reads at most 3 MB, so a save that takes the file over that would leave it unreadable. */
+    @Test
+    void saveOverTheSizeLimit(@TempDir Path dir) throws Exception {
+        String comment = "# " + "x".repeat(97) + "\n";
+        String text = OK_ENTRY + comment.repeat((3 * 1024 * 1024 - OK_ENTRY.length() - 100) / comment.length());
+        Path file = write(dir, text);
+        assertEquals(1, new FileBasedConnectionStore(file).findAll().size());
+
+        assertRefuses(file, store -> store.save(record("PAYER-NEW", "https://new.example/r4")),
+                "the new text could not be read back");
+    }
+
+    /** The YAML generator joins the first half of a surrogate pair to any character after it, so that is refused. */
+    @Test
+    void halfPairBeforeAnother(@TempDir Path dir) throws Exception {
+        assertRefuses(write(dir, FILE), store -> store.save(record("PAYER-NEW", "https://new.example/\uD83Dx")),
+                "the saved entry would not read back as it was meant");
+    }
+
+    /** Any other half of a pair is written as an escape and reads back as it was. */
+    @ParameterizedTest
+    @ValueSource(strings = {"https://new.example/\uD83D", "https://new.example/\uDE00x"})
+    void halfPairElsewhere(String baseUrl, @TempDir Path dir) throws Exception {
+        Path file = write(dir, OK_ENTRY);
+
+        new FileBasedConnectionStore(file).save(record("PAYER-NEW", baseUrl));
+
+        assertEquals(baseUrl, new FileBasedConnectionStore(file).findAll().get(1).baseUrl());
     }
 
     private static ObjectMapper writing(String yaml) {
