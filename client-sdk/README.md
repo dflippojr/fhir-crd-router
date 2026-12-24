@@ -98,8 +98,9 @@ A `null` record still throws, and so does an `AuditPersistenceException` from an
 does not swallow it.
 
 `callHook`, `discoverServices` and their raw forms wrap a credential provider's
-`RuntimeException` in a `RouterException` whose cause is the original; its message
-does not repeat the provider's. An `AuditPersistenceException` propagates unchanged.
+exception in a `RouterException` whose cause is the original; its message does not
+repeat the provider's. That includes a checked exception the provider does not
+declare, which Kotlin, Groovy and Lombok's `@SneakyThrows` allow. An `AuditPersistenceException` propagates unchanged.
 
 The SDK does not write to a store. Save `record.withLastVerifiedAt(report.checkedAt())`
 yourself when the report is `ok`. Verification does not change `ConnectionStatus`,
@@ -641,7 +642,8 @@ token replaced by `REDACTED` (or no URI if that is not enough);
 public JDK or SDK exception with a public `(String)` constructor
 (`IllegalArgumentException`, `RouterException`, ...) is rebuilt as the same class.
 Any other class, such as your own credential provider's exception type, becomes a
-`RouterException` naming it. A call whose request has no `fhirAuthorization`
+`RouterException` naming it. An `Error` is replaced by the same rules and stays an
+`Error`: a class of the JDK is kept, any other becomes a plain `Error` naming it. A call whose request has no `fhirAuthorization`
 throws its exceptions unchanged. So does an `AuditPersistenceException` from an
 audited credential provider: callers must receive it by type, and it holds only a
 fixed message, an operation state and ids. When concurrent calls share one token

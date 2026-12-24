@@ -760,3 +760,22 @@ with Lombok's `@SneakyThrows`, can throw one.
   the class, because they may belong to another EHR call (#164).
 - **The slot is freed before the waiting calls are woken,** so a call that tries
   again at once starts a new fetch instead of joining the one that failed.
+
+## Undeclared exceptions from a credential provider are read failures (2026-12-24)
+
+`CredentialProvider.resolve` declares no checked exception, but a provider in
+Kotlin or Groovy, or one with Lombok's `@SneakyThrows`, can throw one.
+
+- **Any `Exception` a provider throws is a failed read,** with the same
+  `RouterException` and `verify` report as a `RuntimeException`. An `IOException`
+  used to be reported as a transport failure of the payer call. After an
+  `InterruptedException` the thread stays interrupted.
+- **A provider's `Error` is not a failed read.** It passes through, as before.
+- **A hook call has one way out.** `EhrRedaction.call` runs `callHook` and
+  `callHookRaw`, and everything they throw follows the rules of #164, instead of
+  only `RuntimeException`.
+- **An `Error` is copied by those rules too, and stays an `Error`.** Letting it
+  pass would need a reason why its text is always safe, and a provider can write
+  any text. Turning it into an exception would hide it from callers and frameworks
+  that treat errors differently. A JDK class keeps its class. The waiting calls of
+  a shared token fetch get the same copy.

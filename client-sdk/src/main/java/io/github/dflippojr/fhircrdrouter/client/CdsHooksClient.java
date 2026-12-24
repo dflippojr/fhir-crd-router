@@ -306,8 +306,7 @@ public final class CdsHooksClient {
      * kept out of every listener exchange and every exception of the call (#164).
      */
     public JsonNode callHookRaw(ConnectionRecord record, String serviceId, CdsHookRequest request) {
-        EhrRedaction redaction = EhrRedaction.of(ehrToken(request));
-        try (EhrRedaction.Scope ignored = redaction.open()) {
+        return EhrRedaction.of(ehrToken(request)).call(() -> {
             String segment = encodeServiceId(serviceId);
             String context = "Hook call for payerId=" + record.payerId() + " serviceId=" + serviceId;
             String body;
@@ -322,15 +321,12 @@ public final class CdsHooksClient {
                     .header("Content-Type", "application/json")
                     .POST(HttpRequest.BodyPublishers.ofString(body)));
             return readBody(response, context, ehrToken(request));
-        } catch (RuntimeException e) {
-            throw redaction.exception(e);
-        }
+        });
     }
 
     /** Invokes a named hook and also deserializes the {@code cards} and {@code systemActions} arrays. */
     public CdsHookResponse callHook(ConnectionRecord record, String serviceId, CdsHookRequest request) {
-        EhrRedaction redaction = EhrRedaction.of(ehrToken(request));
-        try (EhrRedaction.Scope ignored = redaction.open()) {
+        return EhrRedaction.of(ehrToken(request)).call(() -> {
             JsonNode raw = callHookRaw(record, serviceId, request);
             // CDS Hooks 2.0 HTTP Response (https://cds-hooks.hl7.org/2.0/#http-response): the body is a JSON
             // object. Any other root would read as "no cards", so it fails instead. The body is not echoed.
@@ -342,9 +338,7 @@ public final class CdsHooksClient {
                     parseArray(record, raw, "cards", Card.class, ehrToken(request)),
                     parseArray(record, raw, "systemActions", SystemAction.class, ehrToken(request)),
                     raw);
-        } catch (RuntimeException e) {
-            throw redaction.exception(e);
-        }
+        });
     }
 
     private <T> List<T> parseArray(ConnectionRecord record, JsonNode raw, String field, Class<T> type,

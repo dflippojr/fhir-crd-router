@@ -1,7 +1,6 @@
 package io.github.dflippojr.fhircrdrouter.client.auth;
 
 import io.github.dflippojr.fhircrdrouter.client.CdsHooksClient;
-import io.github.dflippojr.fhircrdrouter.client.PayerCallException;
 import io.github.dflippojr.fhircrdrouter.client.PayerExchangeListener;
 import io.github.dflippojr.fhircrdrouter.client.internal.EhrRedaction;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer;
@@ -101,8 +100,8 @@ class SharedFetchFailureTest {
     }
 
     /**
-     * The same through the client, whose credential provider is the code that throws. Each call puts the
-     * provider's exception under one of its own, whose text does not copy the provider's.
+     * The same through the client, whose credential provider is the code that throws. Both calls get the same
+     * read failure, which has the provider's exception as its cause and does not copy its text.
      */
     @Test
     void providerFailureEndsBothPayerCalls() throws Exception {
@@ -123,8 +122,9 @@ class SharedFetchFailureTest {
                 () -> client.discoverServices(record));
 
         for (Throwable seen : List.of(outcome.fetcher(), outcome.waiter())) {
-            PayerCallException failure = assertInstanceOf(PayerCallException.class, seen);
-            assertEquals("Discovery call for payerId=" + record.payerId() + " failed", failure.getMessage());
+            RouterException failure = assertInstanceOf(RouterException.class, seen);
+            assertEquals("Failed to read credential for ref=" + record.credentialRef() + " (payerId="
+                    + record.payerId() + ")", failure.getMessage());
             assertSame(thrown, failure.getCause());
         }
         fails.set(false);
@@ -147,6 +147,16 @@ class SharedFetchFailureTest {
         assertEquals("Token fetch for payerId=" + record.payerId() + " failed: " + thrown.getClass().getName(),
                 waiter.getMessage());
         assertFalse(printed(waiter).contains(EHR_TOKEN), printed(waiter));
+    }
+
+    /** An {@link Error} stays one of the same class, without the fetching call's token. */
+    @Test
+    void waiterGetsAFreshCopyOfAnError() throws Exception {
+        Outcome outcome = share(EhrRedaction.of(EHR_TOKEN), new NoClassDefFoundError("saw " + EHR_TOKEN),
+                () -> tokens.fetchAccessToken(record, SECRET));
+
+        assertEquals(NoClassDefFoundError.class, outcome.waiter().getClass());
+        assertFalse(printed(outcome.waiter()).contains(EHR_TOKEN), printed(outcome.waiter()));
     }
 
     /** Redacting a failure reads its message, which is the provider's code too and can throw. */

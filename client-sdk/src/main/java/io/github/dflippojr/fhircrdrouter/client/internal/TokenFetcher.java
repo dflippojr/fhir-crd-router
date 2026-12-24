@@ -121,7 +121,8 @@ public final class TokenFetcher {
         } catch (Throwable t) {
             // An Error, or a checked exception that secret threw without declaring it, as Kotlin, Groovy and
             // Lombok's @SneakyThrows can (#284).
-            failure = t instanceof Error || EhrRedaction.current().token() == null ? t
+            EhrRedaction ehr = EhrRedaction.current();
+            failure = t instanceof Error || ehr.token() == null ? ehr.redacted(t)
                     : new RouterException(failed(record) + ": " + t.getClass().getName());
             throw t;
         } finally {

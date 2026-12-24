@@ -10,6 +10,7 @@ import java.net.URI;
 import java.util.Collections;
 import java.util.IdentityHashMap;
 import java.util.Set;
+import java.util.function.Supplier;
 
 /**
  * The per-call redaction context for the EHR's {@code fhirAuthorization} token
@@ -20,7 +21,7 @@ import java.util.Set;
  * calling thread until the call returns. Every exposure boundary reads it: {@link ExchangeSender} for each
  * listener exchange of every phase (HOOK, and TOKEN including a re-authentication after a 401), the payer
  * call loop ({@code PayerCallLoop}) for the body and headers a failed HOOK response leaves in its exception, the
- * token client for error bodies, and {@link #exception} for each exception that leaves the SDK. All of an
+ * token client for error bodies, and {@link #call} for everything a hook call throws. All of an
  * SDK call's sends and listener callbacks run on the calling thread, so a thread-local context reaches
  * the token client without changing its API. The redaction itself is {@link SecretScrubber}'s, which
  * takes the token as a parameter and never reads this context.
@@ -71,6 +72,66 @@ public final class EhrRedaction {
         void close();
     }
 
+    /** Runs a hook call in this context. Whatever it throws leaves as {@link #redacted} has it. */
+    public <T> T call(Supplier<T> body) {
+        try (Scope ignored = open()) {
+            return body.get();
+        } catch (Throwable t) {
+            if (token == null) {
+                throw t;
+            }
+            Throwable safe = redacted(t);
+            if (safe instanceof Error error) {
+                throw error;
+            }
+            throw (RuntimeException) safe;
+        }
+    }
+
+    /**
+     * {@code error} as it may leave a call that carries an EHR token, whatever was thrown. With no token this is
+     * {@code error} itself. Otherwise it is a {@link RuntimeException} or an {@link Error}:
+     * <ul>
+     * <li>for a {@code RuntimeException}, what {@link #exception} returns;
+     * <li>for an {@code Error}, a fresh copy built by the same rules, which is an {@code Error} too: callers and
+     *     frameworks treat one differently. A public JDK class stays the same; any other becomes a plain
+     *     {@code Error} whose message names it;
+     * <li>for a checked exception, which only code that does not declare it can throw here, a
+     *     {@link RouterException} whose message names it.
+     * </ul>
+     * If the text of {@code error} cannot be read, only its class is named.
+     */
+    public Throwable redacted(Throwable error) {
+        if (token == null) {
+            return error;
+        }
+        try {
+            if (error instanceof RuntimeException unchecked) {
+                return exception(unchecked);
+            }
+            String message = text(error.getMessage()) + causes(error);
+            Throwable same = error instanceof Error ? sameType(error.getClass(), message) : null;
+            Throwable safe = same != null ? same : named(error, message);
+            safe.setStackTrace(SecretScrubber.safeFrames(error.getStackTrace(), token));
+            return showsAnywhere(safe) ? classOnly(error) : safe;
+        } catch (Throwable unreadable) {
+            // The message is the thrower's own code, and may throw text of its own.
+            return classOnly(error);
+        }
+    }
+
+    private static Throwable classOnly(Throwable error) {
+        Throwable safe = named(error, SecretScrubber.MARKER);
+        safe.setStackTrace(new StackTraceElement[0]);
+        return safe;
+    }
+
+    /** A plain {@link Error} for an error and a {@link RouterException} for anything else, naming its class. */
+    private static Throwable named(Throwable error, String message) {
+        String text = error.getClass().getName() + ": " + message;
+        return error instanceof Error ? new Error(text) : new RouterException(text);
+    }
+
     /** {@code text} with the token removed; the whole text becomes the marker if a spelling survives. */
     public String text(String text) {
         return token == null ? text : SecretScrubber.clean(text, token);
@@ -107,8 +168,7 @@ public final class EhrRedaction {
         RuntimeException safe = copy(error);
         safe.setStackTrace(SecretScrubber.safeFrames(error.getStackTrace(), token));
         if (showsAnywhere(safe)) {
-            safe = new RouterException(error.getClass().getName() + ": " + SecretScrubber.MARKER);
-            safe.setStackTrace(new StackTraceElement[0]);
+            safe = (RuntimeException) classOnly(error);
         }
         return safe;
     }
@@ -121,16 +181,19 @@ public final class EhrRedaction {
             return new EndpointUrlException(text(url.field()), url.payerId(), text(url.problem()) + causes(url));
         }
         String message = text(error.getMessage()) + causes(error);
-        RuntimeException same = sameType(error.getClass(), message);
-        return same != null ? same : new RouterException(error.getClass().getName() + ": " + message);
+        Throwable same = sameType(error.getClass(), message);
+        return (RuntimeException) (same != null ? same : named(error, message));
     }
 
     /**
      * A new exception of {@code type} with only {@code message}, for a public JDK or SDK class with a
-     * public {@code (String)} constructor; null for anything else (a caller's own exception class, whose
-     * constructor this does not run, or a class with no such constructor).
+     * public {@code (String)} constructor, or {@link AssertionError}; null for anything else (a caller's own
+     * exception class, whose constructor this does not run, or a class with no such constructor).
      */
-    private static RuntimeException sameType(Class<? extends RuntimeException> type, String message) {
+    private static Throwable sameType(Class<? extends Throwable> type, String message) {
+        if (type == AssertionError.class) {
+            return new AssertionError(message);
+        }
         String name = type.getName();
         boolean known = name.startsWith("java.") || name.startsWith("io.github.dflippojr.fhircrdrouter.");
         if (!known || !Modifier.isPublic(type.getModifiers())) {
