@@ -644,3 +644,17 @@ never fail the whole catalog for one entry.
 The issue planned three stages, the first refusing writes until lossless
 writes landed. They shipped in one pull request, one commit each, so no
 released version refuses writes.
+
+## Module names and internal packages before the first release (2026-12-24, #232)
+
+The owner accepted these on 2026-11-17.
+
+- **`Automatic-Module-Name` in each library jar, no `module-info.java`.** The
+  names are `io.github.dflippojr.fhircrdrouter.core`, `.credential.local` and
+  `.client`. Without them the module name would come from the jar's file name.
+  Add `module-info.java` only when a consumer uses the module path.
+- **`core.internal` and `client.internal` are not API.** Their
+  `package-info.java` says so, and the Javadoc leaves them out. Nothing stops a
+  class-path consumer from calling them.
+- **The stores stay in `directory-core`.** Split them out when a consumer needs
+  the client SDK without the stores.
