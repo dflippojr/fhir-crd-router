@@ -107,6 +107,12 @@ On POSIX the children run with umask 000. The run prints its seed; pass
 `-Dcrash.seed=<seed>` to repeat the same operations and kill delays. Where a
 kill lands still depends on timing.
 
+The kill tests do not simulate power loss: a killed process loses nothing that
+the operating system already holds. Against power loss both stores force each
+file to disk before the rename or link, and its directory after it where the
+platform allows that (not on Windows). Tests check only that the calls are
+made, in that order.
+
 `PermissionWindowTest` (Linux and macOS only) checks that both stores create
 their files owner-only from the start. It also checks that loading a `key.bin`
 that others can read restricts it to its owner, or fails when it cannot.

@@ -104,7 +104,8 @@ import java.util.function.UnaryOperator;
  * empty and never deleted) while it re-reads {@code secrets.properties}, applies its change and
  * moves the new file into place, so concurrent writers serialize and every write survives.
  * Instances in one JVM also share a mutex per directory, because the JVM refuses to hand out two
- * overlapping file locks. A writer waits for the lock without a timeout. {@code resolve} takes no
+ * overlapping file locks. The mutex follows the directory, not its path: instances that reach one
+ * directory by different paths, such as a symbolic link, share it too. A writer waits for the lock without a timeout. {@code resolve} takes no
  * file lock; the atomic replace already gives it a complete file.
  *
  * <p>Do not reset the store directory while a process holds a provider instance. An instance loads
@@ -139,8 +140,11 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
     private static final int KEY_BYTES = KEY_BITS / 8;
     /** Marks an entry encrypted with its reference as associated data. */
     private static final String BOUND_PREFIX = "v2:";
-    /** One mutex per lock file for this JVM; {@link FileChannel#lock()} fails instead of waiting inside one JVM. */
-    private static final Map<Path, ReentrantLock> DIRECTORY_LOCKS = new ConcurrentHashMap<>();
+    /**
+     * One mutex per store directory for this JVM, by {@link #directoryIdentity}; {@link FileChannel#lock()}
+     * fails instead of waiting inside one JVM.
+     */
+    private static final Map<Object, ReentrantLock> DIRECTORY_LOCKS = new ConcurrentHashMap<>();
     private static final SecureRandom IV_RANDOM = new SecureRandom();
     private static final Set<PosixFilePermission> OWNER_PERMISSIONS = EnumSet.of(
             PosixFilePermission.OWNER_READ, PosixFilePermission.OWNER_WRITE, PosixFilePermission.OWNER_EXECUTE);
@@ -329,14 +333,17 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
      * the lock channel releases.
      */
     private void withStoreLock(Runnable body) {
-        ReentrantLock mutex = DIRECTORY_LOCKS.computeIfAbsent(lockFile.toAbsolutePath().normalize(),
-                ignored -> new ReentrantLock());
+        Path dir = lockFile.toAbsolutePath().getParent();
+        ReentrantLock mutex = directoryMutex(dir);
         mutex.lock();
         try {
+            // Before the lock file is opened: on POSIX, closing any channel on it would release the outer write's lock.
+            if (mutex.getHoldCount() > 1) {
+                throw new IllegalStateException("The credential store at " + lockFile
+                        + " is already being written by this thread; put and remove must not be called from inside a put or remove");
+            }
             FileChannel channel = null;
             try {
-                Path dir = lockFile.toAbsolutePath().getParent();
-                Files.createDirectories(dir);
                 channel = openLockChannel(dir);
                 acquire(channel);
                 sweepOrphanedTemps(dir);
@@ -349,6 +356,25 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
         } finally {
             mutex.unlock();
         }
+    }
+
+    /** The mutex every instance on {@code dir} shares; creates the directory, which has no identity before that. */
+    private ReentrantLock directoryMutex(Path dir) {
+        try {
+            Files.createDirectories(dir);
+            return DIRECTORY_LOCKS.computeIfAbsent(directoryIdentity(dir), ignored -> new ReentrantLock());
+        } catch (IOException e) {
+            throw new UncheckedIOException("Failed to lock the credential store at " + lockFile, e);
+        }
+    }
+
+    /**
+     * What identifies {@code dir} whatever path it was reached by: its file key, which also covers bind mounts
+     * and case-insensitive names, or its real path where the file system has no file key (Windows) (#266).
+     */
+    private static Object directoryIdentity(Path dir) throws IOException {
+        Object fileKey = Files.readAttributes(dir, BasicFileAttributes.class).fileKey();
+        return fileKey != null ? fileKey : dir.toRealPath();
     }
 
     /**
@@ -366,8 +392,9 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
         try {
             channel.lock();
         } catch (OverlappingFileLockException e) {
-            throw new IllegalStateException("The credential store at " + lockFile
-                    + " is already being written by this thread; put and remove must not be called from inside a put or remove", e);
+            // Every provider in this JVM waits on the mutex, so this lock is held by something else.
+            throw new IllegalStateException("The lock file " + lockFile
+                    + " is already locked by other code in this JVM; nothing but the credential store may lock it", e);
         }
     }
 
@@ -608,6 +635,8 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
             tmp = AtomicFiles.createOwnerOnlyTempNextTo(tempFiles, keyFile);
             AtomicFiles.writeDurably(tmp, generated.getEncoded(), outputWrapper);
             if (publishWithoutReplacing(tmp)) {
+                // Before secrets.properties holds anything under this key (#268).
+                AtomicFiles.forceParent(keyFile);
                 audit(context, AuditEvent.Outcome.SUCCEEDED);
                 return generated;
             }
