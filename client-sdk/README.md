@@ -517,10 +517,10 @@ CdsHooksClient custom = CdsHooksClient.builder(credentials)
 ```
 
 Both durations must be positive. A supplied `HttpClient` keeps its own connect
-timeout; set it on that client's own builder. `connectTimeout` then applies only to
-the mutual TLS clients the SDK builds. Standalone `OAuth2TokenClient`
-users can pass `(httpClient, requestTimeout)`; its existing constructor defaults
-to 10 seconds. Nothing is retried by default.
+timeout; set it on that client's own builder. `connectTimeout` then applies only
+to the mutual TLS clients the SDK builds. For a standalone token client, use
+`OAuth2TokenClient.builder(httpClient)`, which has `requestTimeout` (10 seconds by
+default) and `exchangeListener`. Nothing is retried by default.
 
 The `CdsHooksClient` constructors and `CdsHooksClient.retryPolicy(...)` are
 deprecated and go away before 1.0. A built client does not change when its
