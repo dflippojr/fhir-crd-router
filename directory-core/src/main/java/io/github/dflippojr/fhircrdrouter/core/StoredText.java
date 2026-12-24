@@ -58,6 +58,8 @@ final class StoredText {
     }
 
     private final int[] text;
+    /** The line end new text gets: the one the file's first line has. */
+    private final String lineBreak;
     /** Where the entries are, for a list in block style; empty for any other document. */
     private final List<Span> places = new ArrayList<>();
     private int dashColumn;
@@ -72,6 +74,8 @@ final class StoredText {
 
     private StoredText(String decoded) {
         text = decoded.codePoints().toArray();
+        int firstLineEnd = decoded.indexOf('\n');
+        lineBreak = firstLineEnd > 0 && decoded.charAt(firstLineEnd - 1) == '\r' ? "\r\n" : "\n";
         Tokens tokens = new Tokens(new ScannerImpl(new StreamReader(decoded), new LoaderOptions()));
         readEvents(new ParserImpl(tokens));
         findPlaces(tokens.read);
@@ -254,9 +258,9 @@ final class StoredText {
         if (pending) {
             copy(from, documentEnd, out);
             if (!endsAtLineStart(out)) {
-                out.append(lineBreak());
+                out.append(lineBreak);
             }
-            out.append(lines).append(lineBreak());
+            out.append(lines).append(lineBreak);
             from = documentEnd;
         }
         copy(from, text.length, out);
@@ -270,17 +274,7 @@ final class StoredText {
     /** The generator's lines with the file's own line ends and its list's indentation, without the last line end. */
     private String lines(String written) {
         String indent = " ".repeat(dashColumn);
-        return indent + written.substring(0, written.length() - 1).replace("\n", lineBreak() + indent);
-    }
-
-    /** The line end new text gets: the one the file's first line has. */
-    private String lineBreak() {
-        for (int i = 0; i < text.length; i++) {
-            if (text[i] == '\n') {
-                return i > 0 && text[i - 1] == '\r' ? "\r\n" : "\n";
-            }
-        }
-        return "\n";
+        return indent + written.substring(0, written.length() - 1).replace("\n", lineBreak + indent);
     }
 
     /** The document's value, with the spaces around it and its line end where nothing else stands on its line. */

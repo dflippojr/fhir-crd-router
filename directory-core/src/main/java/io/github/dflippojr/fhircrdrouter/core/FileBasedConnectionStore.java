@@ -353,8 +353,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
     /** Refuses the write, before anything is written, when it would lose or change a value it cannot write back. */
     private void refuseUnwritable(List<String> refusals) {
         if (!refusals.isEmpty()) {
-            throw refusal("an entry that is written anew can hold only plain YAML (no anchor, alias, explicit tag or"
-                    + " duplicate key), and this write would lose or change: " + String.join("; ", refusals));
+            throw refusal("this write would lose or change: " + String.join("; ", refusals));
         }
     }
 
