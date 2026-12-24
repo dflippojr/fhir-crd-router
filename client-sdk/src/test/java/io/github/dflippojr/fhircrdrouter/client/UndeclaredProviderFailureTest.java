@@ -47,13 +47,15 @@ class UndeclaredProviderFailureTest {
         payer.close();
     }
 
-    static Stream<Exception> checked() {
-        return Stream.of(new IOException(TEXT), new InterruptedException(TEXT), new Exception(TEXT));
+    /** A {@link Throwable} that is no {@link Error} is checked too, also when it is no {@link Exception}. */
+    static Stream<Throwable> checked() {
+        return Stream.of(new IOException(TEXT), new InterruptedException(TEXT), new Exception(TEXT),
+                new Throwable(TEXT));
     }
 
     @ParameterizedTest
     @MethodSource("checked")
-    void checkedExceptionIsAReadFailure(Exception thrown) {
+    void checkedExceptionIsAReadFailure(Throwable thrown) {
         ConnectionRecord record = TestRecords.apiKey(payer).build();
         CdsHooksClient client = client(thrown);
 
@@ -72,7 +74,7 @@ class UndeclaredProviderFailureTest {
 
     @ParameterizedTest
     @MethodSource("checked")
-    void verifyReportsACheckedException(Exception thrown) {
+    void verifyReportsACheckedException(Throwable thrown) {
         for (AuthType authType : AuthType.values()) {
             if (authType == AuthType.NONE) {
                 continue;
