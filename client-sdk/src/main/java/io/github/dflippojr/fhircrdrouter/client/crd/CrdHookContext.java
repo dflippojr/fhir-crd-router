@@ -41,7 +41,12 @@ public sealed interface CrdHookContext {
         public OrderSelect {
             Checks.userId(userId);
             Checks.required(patientId, "patientId");
-            selections = selections == null ? List.of() : List.copyOf(selections);
+            // The hook lists selections as REQUIRED (https://cds-hooks.org/hooks/order-select/), although the
+            // CRD 2.2.1 model, CRDOrderSelectContext, allows none: an order-select without an order says nothing.
+            if (selections == null || selections.isEmpty()) {
+                throw new IllegalArgumentException("selections requires at least one reference");
+            }
+            selections = List.copyOf(selections);
             selections.forEach(s -> Checks.localReference(s, "selections"));
             Checks.bundle(draftOrders, "draftOrders");
         }
