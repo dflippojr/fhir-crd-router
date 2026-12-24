@@ -54,7 +54,6 @@ public final class TokenFetcher {
 
     private final PayerExchangeListener exchangeListener;
     private final Duration requestTimeout;
-    private final HttpClient httpClient;
     private final Clock clock;
     private final JwtSigner jwtSigner;
     private final ObjectMapper mapper = new ObjectMapper();
@@ -62,14 +61,13 @@ public final class TokenFetcher {
     private final Map<CacheKey, Flight> inFlight = new ConcurrentHashMap<>();
 
     /** {@code jwtSigner} signs the client assertion of {@code OAUTH2_PRIVATE_KEY_JWT} connections. */
-    public TokenFetcher(HttpClient httpClient, Clock clock, JwtSigner jwtSigner, Duration requestTimeout,
+    public TokenFetcher(Clock clock, JwtSigner jwtSigner, Duration requestTimeout,
                         PayerExchangeListener exchangeListener) {
         this.exchangeListener = Objects.requireNonNull(exchangeListener);
         this.requestTimeout = Objects.requireNonNull(requestTimeout);
         if (requestTimeout.isNegative() || requestTimeout.isZero()) {
             throw new IllegalArgumentException("requestTimeout must be positive");
         }
-        this.httpClient = EndpointUrls.requireNoRedirects(Objects.requireNonNull(httpClient, "httpClient"));
         this.clock = clock;
         this.jwtSigner = jwtSigner;
     }

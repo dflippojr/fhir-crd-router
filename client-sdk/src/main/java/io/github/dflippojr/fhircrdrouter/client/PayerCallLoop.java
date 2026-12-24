@@ -38,7 +38,7 @@ final class PayerCallLoop {
         this.requestTimeout = requestTimeout;
         this.mtlsClients = mtlsClients;
         this.credentials = credentials;
-        this.tokens = new TokenFetcher(httpClient, Clock.systemUTC(), jwtSigner, requestTimeout, exchangeListener);
+        this.tokens = new TokenFetcher(Clock.systemUTC(), jwtSigner, requestTimeout, exchangeListener);
     }
 
     /** Sets the policy that calls sent after this read; {@link CdsHooksClient#retryPolicy} rejects null. */

@@ -48,7 +48,7 @@ import java.util.function.Supplier;
  * {@link io.github.dflippojr.fhircrdrouter.client.EndpointUrlException} before a cached token is returned,
  * the secret is resolved or a request is sent (CDS Hooks 2.0,
  * <a href="https://cds-hooks.hl7.org/2.0/#security-and-safety">Security and Safety</a>). Every
- * {@link HttpClient}, the constructor's and one passed to {@code fetchAccessToken}, must not follow
+ * {@link HttpClient}, the client's own and one passed to {@code fetchAccessToken}, must not follow
  * redirects ({@link HttpClient.Redirect#NEVER}, the JDK default): one that does throws
  * {@link IllegalArgumentException}, since a redirect would carry the secret to an unchecked URL.
  */
@@ -81,8 +81,8 @@ public final class OAuth2TokenClient {
 
     private OAuth2TokenClient(HttpClient httpClient, Clock clock, Duration requestTimeout,
                               PayerExchangeListener exchangeListener) {
-        this.fetcher = new TokenFetcher(httpClient, clock, new JwtSigner(clock), requestTimeout, exchangeListener);
-        this.httpClient = httpClient;
+        this.fetcher = new TokenFetcher(clock, new JwtSigner(clock), requestTimeout, exchangeListener);
+        this.httpClient = EndpointUrls.requireNoRedirects(Objects.requireNonNull(httpClient, "httpClient"));
     }
 
     /** Starts a token client that sends its requests with {@code httpClient}, which must not follow redirects. */
