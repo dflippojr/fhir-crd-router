@@ -178,6 +178,7 @@ public final class AtomicFiles {
         for (int attempt = 1; ; attempt++) {
             try {
                 mover.move(tmp, target);
+                forceParent(target);
                 return;
             } catch (AccessDeniedException e) {
                 if (attempt >= REPLACE_ATTEMPTS) {

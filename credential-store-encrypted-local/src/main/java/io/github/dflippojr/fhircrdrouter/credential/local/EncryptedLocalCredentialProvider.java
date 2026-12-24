@@ -635,6 +635,8 @@ public final class EncryptedLocalCredentialProvider implements ContextualCredent
             tmp = AtomicFiles.createOwnerOnlyTempNextTo(tempFiles, keyFile);
             AtomicFiles.writeDurably(tmp, generated.getEncoded(), outputWrapper);
             if (publishWithoutReplacing(tmp)) {
+                // Before secrets.properties holds anything under this key (#268).
+                AtomicFiles.forceParent(keyFile);
                 audit(context, AuditEvent.Outcome.SUCCEEDED);
                 return generated;
             }
