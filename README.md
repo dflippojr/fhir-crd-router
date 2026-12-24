@@ -19,8 +19,8 @@ so far.
   only `ACTIVE` records and refuses `INACTIVE` and `DEPRECATED` ones;
   `CdsHooksClient.verify` still runs on any status). One stored entry the
   store cannot read, such as one a newer version wrote, fails only lookups of
-  its own payer, with `InvalidConnectionRecordException`; writes keep it as
-  read, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
+  its own payer, with `InvalidConnectionRecordException`; a write to another
+  entry keeps its text, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
   never holds a secret, only opaque `credentialRef` / `mtlsCredentialRef`
   references into a `CredentialProvider`. It also holds the opt-in
   `core.audit` package: an append-only JSONL audit trail, store and
@@ -106,6 +106,12 @@ it still acknowledges at least two saves before being killed. The checks are:
 On POSIX the children run with umask 000. The run prints its seed; pass
 `-Dcrash.seed=<seed>` to repeat the same operations and kill delays. Where a
 kill lands still depends on timing.
+
+The kill tests do not simulate power loss: a killed process loses nothing that
+the operating system already holds. Against power loss both stores force each
+file to disk before the rename or link, and its directory after it where the
+platform allows that (not on Windows). Tests check only that the calls are
+made, in that order.
 
 `PermissionWindowTest` (Linux and macOS only) checks that both stores create
 their files owner-only from the start. It also checks that loading a `key.bin`

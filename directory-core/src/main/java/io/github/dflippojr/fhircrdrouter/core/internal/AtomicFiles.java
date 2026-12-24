@@ -24,8 +24,10 @@ import java.util.function.UnaryOperator;
  * The atomic file write shared by the file-backed stores: create a {@code <target>.*.tmp} file
  * next to the target, owner-only from creation (#99), write it and force it to disk, then move it
  * over the target, so a reader sees either the old or the new complete file and a crash or full
- * disk leaves the previous content intact. A writer killed before the move leaves its temporary
- * file behind; {@link #sweepOrphanedTemps} removes such files (#120).
+ * disk leaves the previous content intact. The directory is then forced to disk too, where the
+ * platform allows it, so that a power failure does not lose the new name (#268). A writer killed
+ * before the move leaves its temporary file behind; {@link #sweepOrphanedTemps} removes such files
+ * (#120).
  *
  * <p>Internal to this project: public only so that the store modules can call it. It is not part
  * of the library's API and may change in any release.
@@ -36,7 +38,16 @@ public final class AtomicFiles {
     private static final String TEMP_SUFFIX = ".tmp";
     private static final Set<PosixFilePermission> OWNER_ONLY = PosixFilePermissions.fromString("rw-------");
 
+    /** Forces a directory to disk. Replaced only by tests in this package. */
+    static volatile DirectoryForcer directoryForcer = AtomicFiles::openAndForce;
+
     private AtomicFiles() {
+    }
+
+    /** Forces the entries of a directory to disk. */
+    @FunctionalInterface
+    interface DirectoryForcer {
+        void force(Path dir) throws IOException;
     }
 
     /** Creates a temporary file, as {@link Files#createTempFile(Path, String, String, FileAttribute[])}. */
@@ -161,12 +172,13 @@ public final class AtomicFiles {
      * has open, and a reader holds it only for one read, so a refused replace is retried briefly:
      * 25 attempts, sleeping {@code attempt} milliseconds after each refusal
      * (about 0.3 s in total). An interrupt stops the retries, keeps the interrupt flag and throws
-     * the last refusal.
+     * the last refusal. After the move, the directory is forced as by {@link #forceParent}.
      */
     public static void replace(Path tmp, Path target, Mover mover) throws IOException {
         for (int attempt = 1; ; attempt++) {
             try {
                 mover.move(tmp, target);
+                forceParent(target);
                 return;
             } catch (AccessDeniedException e) {
                 if (attempt >= REPLACE_ATTEMPTS) {
@@ -179,6 +191,26 @@ public final class AtomicFiles {
                     throw e;
                 }
             }
+        }
+    }
+
+    /**
+     * Forces the directory of {@code file} to disk after a rename or link put {@code file} there: until
+     * then a power failure can lose the new name, although the content was forced. Best effort: the file
+     * is already in place, so a platform that cannot open or force a directory (Windows, some file
+     * systems) does not fail the write.
+     */
+    public static void forceParent(Path file) {
+        try {
+            directoryForcer.force(file.toAbsolutePath().getParent());
+        } catch (IOException | UnsupportedOperationException ignored) {
+            // Best effort; see above.
+        }
+    }
+
+    private static void openAndForce(Path dir) throws IOException {
+        try (FileChannel channel = FileChannel.open(dir, StandardOpenOption.READ)) {
+            channel.force(true);
         }
     }
 
