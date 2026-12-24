@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 
-./mvnw -B -ntp -q install -DskipTests
+./mvnw -B -ntp -q install -DskipTests -DskipITs
 output=$(mktemp)
 trap 'rm -f "$output"' EXIT
 

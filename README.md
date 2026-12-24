@@ -88,7 +88,7 @@ bundled wrapper:
 
 ```sh
 ./mvnw verify                                   # build + all tests
-./mvnw install -DskipTests                      # then, to run the demo:
+./mvnw install -DskipTests -DskipITs            # then, to run the demo:
 ./mvnw -pl examples-quickstart exec:java
 ```
 
@@ -102,7 +102,10 @@ checks the files with a fresh instance. Each child signals readiness only after
 two saves have returned and been acknowledged in its side log; the random kill
 delay starts then, so slow startup cannot exhaust the work window. A regression
 in each suite delays a child longer than the entire kill window and checks that
-it still acknowledges at least two saves before being killed. The checks are:
+it still acknowledges at least two saves before being killed. Each child has 60
+seconds of its own to get ready, so a busy computer makes the run longer but does
+not fail it, and a child that hangs does. `-DskipTests` does not skip these
+tests; `-DskipITs` does. The checks are:
 - every acknowledged write is still there;
 - `key.bin` is still the first key ever created;
 - every file is owner-only, including any temporary file the kill left
@@ -265,8 +268,8 @@ the workbench still works against this repo's current `master`, so a breaking
 API or behaviour change shows up within a day instead of at the next pin bump.
 
 It runs nightly (07:00 UTC) and on manual dispatch. It installs `master` into
-the local Maven repository with `./mvnw install -DskipTests`, in place of the
-workbench's pinned install, then runs the workbench's `./mvnw verify` and its
+the local Maven repository with `./mvnw install -DskipTests -DskipITs`, in place
+of the workbench's pinned install, then runs the workbench's `./mvnw verify` and its
 REST demo tour (`node scripts/demo.mjs`). It skips the workbench's Playwright
 UI journeys, because the goal is API compatibility. On success the job summary
 records both tested SHAs. On failure it opens, or comments on, one issue titled

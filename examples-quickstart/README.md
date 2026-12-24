@@ -5,7 +5,7 @@ Runnable end-to-end demo, wired against an in-process pretend payer
 since there's no live payer to point a personal project at.
 
 ```sh
-./mvnw install -DskipTests          # once, so the sibling modules resolve
+./mvnw install -DskipTests -DskipITs   # once, so the sibling modules resolve
 ./mvnw -pl examples-quickstart exec:java
 ```
 
