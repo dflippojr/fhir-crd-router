@@ -81,6 +81,12 @@ public final class OAuth2TokenClient {
     /** Longest a token is cached, whatever {@code expires_in} advertises. */
     static final Duration MAX_CACHE_LIFETIME = Duration.ofHours(24);
 
+    /**
+     * The fetch each waiting thread waits for. Shared by all clients, since a listener on one may call another.
+     * With {@link Flight#owner} it shows a wait that could never end; see {@link #neverEnds}.
+     */
+    private static final Map<Thread, Flight> WAITING_FOR = new ConcurrentHashMap<>();
+
     private final PayerExchangeListener exchangeListener;
     private final Duration requestTimeout;
     private final HttpClient httpClient;
@@ -88,7 +94,7 @@ public final class OAuth2TokenClient {
     private final JwtSigner jwtSigner;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Map<CacheKey, CachedToken> cache = new ConcurrentHashMap<>();
-    private final Map<CacheKey, CompletableFuture<CachedToken>> inFlight = new ConcurrentHashMap<>();
+    private final Map<CacheKey, Flight> inFlight = new ConcurrentHashMap<>();
 
     public OAuth2TokenClient(HttpClient httpClient) {
         this(httpClient, CdsHooksClient.DEFAULT_REQUEST_TIMEOUT);
@@ -145,6 +151,10 @@ public final class OAuth2TokenClient {
      * invoke {@code secret}. A failure thrown by {@code secret} fails that fetch for
      * every caller waiting on it.
      *
+     * <p>{@code secret} and the exchange listener run inside the fetch. If one of them asks for a token whose
+     * fetch cannot finish until it returns, that nested call throws a {@link RouterException} instead of
+     * waiting forever (#267).
+     *
      * @param secret supplies the client secret, or the PEM private key for {@code OAUTH2_PRIVATE_KEY_JWT}
      */
     public String fetchAccessToken(HttpClient client, ConnectionRecord record, Supplier<String> secret, int attempt) {
@@ -158,10 +168,10 @@ public final class OAuth2TokenClient {
         if (cached != null && clock.instant().isBefore(cached.refreshAt())) {
             return cached.accessToken();
         }
-        CompletableFuture<CachedToken> mine = new CompletableFuture<>();
-        CompletableFuture<CachedToken> existing = inFlight.putIfAbsent(key, mine);
+        Flight mine = new Flight(Thread.currentThread(), new CompletableFuture<>());
+        Flight existing = inFlight.putIfAbsent(key, mine);
         if (existing != null) {
-            return await(existing).accessToken();
+            return await(existing, record).accessToken();
         }
         try {
             // A previous flight may have finished between the cache read above and claiming the slot.
@@ -180,16 +190,16 @@ public final class OAuth2TokenClient {
                     }
                 }
             }
-            mine.complete(result);
+            mine.result().complete(result);
             return result.accessToken();
         } catch (RuntimeException e) {
             // Other calls may be waiting on this flight: redact the failure under this call's EHR context
             // before any of them can see it (#164).
             RuntimeException safe = EhrRedaction.current().exception(e);
-            mine.completeExceptionally(safe);
+            mine.result().completeExceptionally(safe);
             throw safe;
         } catch (Error e) {
-            mine.completeExceptionally(e);
+            mine.result().completeExceptionally(e);
             throw e;
         } finally {
             inFlight.remove(key, mine);
@@ -210,9 +220,16 @@ public final class OAuth2TokenClient {
         return requestToken(client, record, endpoint, secret.get(), attempt).accessToken();
     }
 
-    private static CachedToken await(CompletableFuture<CachedToken> flight) {
+    private static CachedToken await(Flight flight, ConnectionRecord record) {
+        Thread current = Thread.currentThread();
+        // Publish this wait before looking for a cycle: of the threads that close one, the last to publish sees it.
+        WAITING_FOR.put(current, flight);
         try {
-            return flight.join();
+            if (neverEnds(flight, current)) {
+                throw new RouterException("Token fetch for payerId=" + record.payerId() + " would never end: a"
+                        + " listener or credential provider called the client during a token fetch");
+            }
+            return flight.result().join();
         } catch (CompletionException e) {
             Throwable cause = e.getCause();
             if (cause instanceof RuntimeException re) {
@@ -222,7 +239,28 @@ public final class OAuth2TokenClient {
                 throw err;
             }
             throw e;
+        } finally {
+            WAITING_FOR.remove(current);
         }
+    }
+
+    /**
+     * Whether {@code flight} cannot finish until {@code current} returns: {@code current} owns it, or its owner
+     * is itself waiting, directly or through other owners, for a fetch that {@code current} owns. A thread
+     * waits for a fetch while owning another only when a listener or credential provider makes a nested call.
+     */
+    private static boolean neverEnds(Flight flight, Thread current) {
+        Flight next = flight;
+        while (next != null && !next.result().isDone()) {
+            if (next.owner() == current) {
+                return true;
+            }
+            Flight link = WAITING_FOR.get(next.owner());
+            // If the owner finished this fetch before the read above, the link may belong to a later call of its
+            // own, which does not hold this fetch up. If it is still running, the link was made inside it.
+            next = next.result().isDone() ? null : link;
+        }
+        return false;
     }
 
     /** Drops any cached token for this connection, e.g. after the payer returns 401. */
@@ -370,4 +408,7 @@ public final class OAuth2TokenClient {
                             String credentialRef, AuthType authType) { }
 
     private record CachedToken(String accessToken, Instant refreshAt) { }
+
+    /** A running fetch and the thread that runs it, which stays its owner after {@link #invalidate} detaches it. */
+    private record Flight(Thread owner, CompletableFuture<CachedToken> result) { }
 }
