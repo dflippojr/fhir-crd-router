@@ -501,7 +501,7 @@ class InvalidEntryIsolationTest {
      * save of another payer keeps the entry's text (#239).
      */
     @Test
-    void aBinaryValueIsKeptOrRefused(@TempDir Path dir) throws Exception {
+    void binaryIsKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -519,7 +519,7 @@ class InvalidEntryIsolationTest {
         assertTrue(e.getMessage().contains("entry 0 (payerId=PAYER-BAD environment=PRODUCTION), field futureBytes"),
                 e.getMessage());
         assertArrayEquals(bytes, Files.readAllBytes(file));
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
     }
 
     /**
@@ -573,7 +573,7 @@ class InvalidEntryIsolationTest {
     }
 
     /** A save of a new key and a delete of PAYER-OK, the file's last entry, keep the text of every other entry (#239). */
-    private static void assertWritesToOthersKeep(Path file) throws Exception {
+    private static void keepsOthers(Path file) throws Exception {
         String text = Files.readString(file);
         assertTrue(text.endsWith(OK_ENTRY), text);
 
@@ -593,7 +593,7 @@ class InvalidEntryIsolationTest {
      * keeps the tag, and the entry stays unreadable (#239; before, it refused: #231, owner decision, option 3).
      */
     @Test
-    void aWriteToAnotherEntryKeepsADisagreeingTag(@TempDir Path dir) throws Exception {
+    void tagIsKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -604,7 +604,7 @@ class InvalidEntryIsolationTest {
         assertEquals("https://ok.example/r4",
                 new PayerRouter(new FileBasedConnectionStore(file)).resolve("PAYER-OK").baseUrl());
 
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
 
         FileBasedConnectionStore reread = new FileBasedConnectionStore(file);
         assertEquals(List.of(new FileBasedConnectionStore.InvalidEntry(0, "PAYER-BAD", null, "MismatchedInputException")),
@@ -710,7 +710,7 @@ class InvalidEntryIsolationTest {
      * another entry keeps the number's text, in an unreadable entry too (#239).
      */
     @Test
-    void aLeadingZeroNumberWhoseTypeIsUnknownIsKeptOrRefused(@TempDir Path dir) throws Exception {
+    void octalIsKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-BAD"
@@ -733,7 +733,7 @@ class InvalidEntryIsolationTest {
                 e.getMessage());
         assertNoSentinel(e);
         assertArrayEquals(bytes, Files.readAllBytes(file));
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
     }
 
     /**
@@ -785,13 +785,13 @@ class InvalidEntryIsolationTest {
      * and the entry stays unroutable (#239).
      */
     @Test
-    void aDuplicateKeySurvivesAWriteAndTheEntryStaysUnroutable(@TempDir Path dir) throws Exception {
+    void duplicateKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, duplicateStatus(dir) + OK_ENTRY);
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
         assertThrows(RouterException.class, () -> new PayerRouter(store).resolve("PAYER-DUP", Environment.PRODUCTION));
 
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
 
         FileBasedConnectionStore reread = new FileBasedConnectionStore(file);
         assertThrows(RouterException.class, () -> new PayerRouter(reread).resolve("PAYER-DUP", Environment.PRODUCTION));

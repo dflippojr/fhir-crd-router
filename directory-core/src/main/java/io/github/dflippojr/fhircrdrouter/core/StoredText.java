@@ -6,6 +6,7 @@ import org.yaml.snakeyaml.events.CollectionEndEvent;
 import org.yaml.snakeyaml.events.CollectionStartEvent;
 import org.yaml.snakeyaml.events.Event;
 import org.yaml.snakeyaml.events.NodeEvent;
+import org.yaml.snakeyaml.events.ScalarEvent;
 import org.yaml.snakeyaml.parser.Parser;
 import org.yaml.snakeyaml.parser.ParserImpl;
 import org.yaml.snakeyaml.reader.StreamReader;
@@ -42,6 +43,20 @@ final class StoredText {
     /** A piece of the text, from {@code start} up to and not including {@code end}. */
     private record Span(int start, int end) { }
 
+    /** What one YAML event says: its kind, anchor, tag, style and scalar text, each null where it has none. */
+    record Value(Event.ID kind, String anchor, String tag, Object style, String scalar) {
+        static Value of(Event event) {
+            String anchor = event instanceof NodeEvent node ? node.getAnchor() : null;
+            if (event instanceof ScalarEvent scalar) {
+                return new Value(event.getEventId(), anchor, scalar.getTag(), scalar.getScalarStyle(), scalar.getValue());
+            }
+            if (event instanceof CollectionStartEvent start) {
+                return new Value(event.getEventId(), anchor, start.getTag(), start.getFlowStyle(), null);
+            }
+            return new Value(event.getEventId(), anchor, null, null, null);
+        }
+    }
+
     private final int[] text;
     /** Where the entries are, for a list in block style; empty for any other document. */
     private final List<Span> places = new ArrayList<>();
@@ -52,16 +67,49 @@ final class StoredText {
     /** Where the document ends: at its {@code ...}, or at the end of the text. */
     private int documentEnd;
 
-    private final List<List<Event>> events = new ArrayList<>();
+    private final List<List<Value>> values = new ArrayList<>();
     private final List<Set<Integer>> anchorOwners = new ArrayList<>();
 
     private StoredText(String decoded) {
         text = decoded.codePoints().toArray();
-        findPlaces(new ScannerImpl(new StreamReader(decoded), new LoaderOptions()));
-        readEvents(new ParserImpl(new StreamReader(decoded), new LoaderOptions()));
+        Tokens tokens = new Tokens(new ScannerImpl(new StreamReader(decoded), new LoaderOptions()));
+        readEvents(new ParserImpl(tokens));
+        findPlaces(tokens.read);
     }
 
-    /** Reads bytes the store has already parsed. Bytes that are not strict UTF-8 fail, since they could not be copied. */
+    /** The scanner the events are read from, noting each token, so the text is scanned once. */
+    private static final class Tokens implements Scanner {
+        private final Scanner scanner;
+        private final List<Token> read = new ArrayList<>();
+
+        Tokens(Scanner scanner) {
+            this.scanner = scanner;
+        }
+
+        @Override
+        public boolean checkToken(Token.ID... choices) {
+            return scanner.checkToken(choices);
+        }
+
+        @Override
+        public Token peekToken() {
+            return scanner.peekToken();
+        }
+
+        @Override
+        public Token getToken() {
+            Token token = scanner.getToken();
+            read.add(token);
+            return token;
+        }
+
+        @Override
+        public void resetDocumentIndex() {
+            scanner.resetDocumentIndex();
+        }
+    }
+
+    /** Reads bytes the store has already parsed. It fails for bytes that are not strict UTF-8, which it cannot copy. */
     static StoredText of(byte[] bytes) throws CharacterCodingException {
         return new StoredText(StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString());
     }
@@ -72,8 +120,8 @@ final class StoredText {
     }
 
     /** One entry's YAML events: every value with its tag, anchor and style, but no comment or layout. */
-    List<Event> events(int entry) {
-        return events.get(entry);
+    List<Value> values(int entry) {
+        return values.get(entry);
     }
 
     /** The entries whose anchor an alias in this entry stands for: for each alias, the last such anchor before it. */
@@ -81,22 +129,19 @@ final class StoredText {
         return anchorOwners.get(entry);
     }
 
-    private void findPlaces(Scanner tokens) {
+    private void findPlaces(List<Token> tokens) {
         int depth = 0;
         int dash = -1;
         int first = -1;
         int end = -1;
         documentEnd = text.length;
-        while (tokens.checkToken()) {
-            Token token = tokens.getToken();
+        for (Token token : tokens) {
             switch (token.getTokenId()) {
-                case StreamStart, Directive, DocumentStart, StreamEnd -> {
-                    continue;
-                }
-                case DocumentEnd -> documentEnd = Math.min(documentEnd, token.getStartMark().getIndex());
+                case StreamStart, Directive, DocumentStart, StreamEnd -> { }
+                case DocumentEnd -> documentEnd = token.getStartMark().getIndex();
                 case BlockEnd -> depth--;
                 case BlockEntry -> {
-                    if (blockList && depth == 1) {
+                    if (depth == 1) { // only a block list has a dash at this depth
                         addPlace(dash, end);
                         dash = token.getStartMark().getIndex();
                         dashColumn = token.getStartMark().getColumn();
@@ -125,7 +170,7 @@ final class StoredText {
         };
     }
 
-    /** Adds the entry whose dash is at {@code dash} (none before the first) and whose last token ends at {@code lastEnd}. */
+    /** Adds the entry with its dash at {@code dash} (none before the first) and its last token's end at {@code lastEnd}. */
     private void addPlace(int dash, int lastEnd) {
         if (dash < 0) {
             return;
@@ -153,11 +198,11 @@ final class StoredText {
             if (ends) {
                 depth--;
             } else if (depth == 1) {
-                events.add(new ArrayList<>());
+                values.add(new ArrayList<>());
                 anchorOwners.add(new HashSet<>());
             }
             if (depth > 0) {
-                events.get(events.size() - 1).add(event);
+                values.get(values.size() - 1).add(Value.of(event));
                 noteAnchor(event, anchors);
             }
             if (event instanceof CollectionStartEvent) {
@@ -167,7 +212,7 @@ final class StoredText {
     }
 
     private void noteAnchor(Event event, Map<String, Integer> anchors) {
-        int entry = events.size() - 1;
+        int entry = values.size() - 1;
         if (event instanceof AliasEvent alias) {
             Integer owner = anchors.get(alias.getAnchor());
             if (owner != null) {
@@ -241,7 +286,7 @@ final class StoredText {
     /** The document's value, with the spaces around it and its line end where nothing else stands on its line. */
     private Span valueWithItsLine() {
         int end = value.end;
-        while (end < text.length && (text[end] == ' ' || text[end] == '\t')) {
+        while (end < text.length && text[end] == ' ') {
             end++;
         }
         if (end < text.length && !isLineBreak(text[end])) {

@@ -94,8 +94,8 @@ class NativeTypeIdRoundTripTest {
             "tagged string   | '  futureRef: !<code> abc\n'                        | futureRef",
             "nested tag      | '  futureList:\n  - {futurePolicy: !<limit> {count: 2}}\n' | futureList[0].futurePolicy",
     })
-    void anOlderWriterKeepsTheTypeIdForTheNewerReader(String name, String field, String path,
-                                                      @TempDir Path dir) throws Exception {
+    void typeIdIsKept(String name, String field, String path,
+                      @TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, newerEntry(field.replace("\\n", "\n")) + OK_ENTRY);
         String text = Files.readString(file);
@@ -127,7 +127,7 @@ class NativeTypeIdRoundTripTest {
      * another entry keeps them (#239).
      */
     @Test
-    void standardTagsAreKeptOrRefusedToo(@TempDir Path dir) throws Exception {
+    void standardTags(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, newerEntry("  futureMap: !!map {a: 1}\n  futureSeq: !!seq [1]\n  futureText: !!str x\n")
                 + OK_ENTRY);
@@ -153,7 +153,7 @@ class NativeTypeIdRoundTripTest {
      * tag: a save over the entry itself refuses and names it. A save of another payer keeps the entry (#239).
      */
     @Test
-    void anEntryTaggedAsAWholeIsKeptOrRefused(@TempDir Path dir) throws Exception {
+    void wholeTagKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - !<newer>

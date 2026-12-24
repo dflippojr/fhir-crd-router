@@ -129,7 +129,7 @@ class ScalarShapeCorpusTest {
      * anchor's entry would leave the alias without it, so that refuses and leaves the bytes unchanged (#239).
      */
     @Test
-    void anAnchorAndAnAliasBindAsBeforeAndSurviveARewrite(@TempDir Path dir) throws Exception {
+    void aliasSurvives(@TempDir Path dir) throws Exception {
         String yaml = """
                 - payerId: "PAYER-A"
                   environment: "PRODUCTION"

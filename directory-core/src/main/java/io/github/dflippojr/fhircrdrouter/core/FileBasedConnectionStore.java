@@ -280,10 +280,19 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         }
     }
 
-    /** The file's text with the place of each entry. The bytes have been parsed, so a failure here is a refusal. */
+    /**
+     * The file's text with the place of each entry, read once for a snapshot and only by a write, so no read
+     * depends on it. The bytes have been parsed, so a failure here is a refusal.
+     */
     private StoredText textOf(Snapshot snapshot) {
         try {
-            return StoredText.of(isBlank(snapshot.bytes) ? new byte[0] : snapshot.bytes);
+            if (isBlank(snapshot.bytes)) {
+                return StoredText.of(new byte[0]); // never kept: stores share the empty snapshot
+            }
+            if (snapshot.text == null) {
+                snapshot.text = StoredText.of(snapshot.bytes);
+            }
+            return snapshot.text;
         } catch (CharacterCodingException e) {
             throw refusal("its bytes are not valid UTF-8, so they cannot be copied as they are");
         }
@@ -612,7 +621,7 @@ public final class FileBasedConnectionStore implements ConnectionStore {
             Planned plan = planned.get(index);
             Entry now = after.entries.get(index);
             boolean same = plan.node() == null
-                    ? textAfter.events(index).equals(textBefore.events(plan.stored()))
+                    ? textAfter.values(index).equals(textBefore.values(plan.stored()))
                     : now.node.equals(plan.node());
             if (!same || !(plan.stored() == null || bindsAlike(before.entries.get(plan.stored()), now))) {
                 throw refusal(plan.stored() == null ? "the saved entry would not read back as it was meant"
@@ -628,14 +637,15 @@ public final class FileBasedConnectionStore implements ConnectionStore {
      * its events or node are compared too.
      */
     private boolean bindsAlike(Entry before, Entry now) {
-        return Objects.equals(before.payerId(), now.payerId()) && before.environment() == now.environment()
-                && Objects.equals(before.problem(), now.problem())
-                && withoutTimes(before.record()).equals(withoutTimes(now.record()));
+        return Arrays.asList(before.payerId(), before.environment(), before.problem())
+                .equals(Arrays.asList(now.payerId(), now.environment(), now.problem()))
+                && (Objects.equals(before.record(), now.record())
+                || withoutTimes(before.record()).equals(withoutTimes(now.record())));
     }
 
-    private JsonNode withoutTimes(ConnectionRecord record) {
-        JsonNode node = mapper.valueToTree(record);
-        return node instanceof ObjectNode object ? object.remove(List.of("createdAt", "updatedAt")) : node;
+    private ObjectNode withoutTimes(ConnectionRecord record) {
+        ObjectNode node = mapper.valueToTree(record);
+        return node.remove(List.of("createdAt", "updatedAt"));
     }
 
     /**
@@ -680,6 +690,8 @@ public final class FileBasedConnectionStore implements ConnectionStore {
         private final List<ConnectionRecord> records;
         private final List<InvalidEntry> invalid;
         private final String unwritable;
+        /** Set by the first write that needs it, under the store's write lock; see {@link #textOf}. */
+        private StoredText text;
 
         private Snapshot(byte[] bytes, List<Entry> entries, List<ConnectionRecord> records, List<InvalidEntry> invalid,
                          String unwritable) {

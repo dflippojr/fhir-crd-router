@@ -81,7 +81,7 @@ class PlainTreeAllowlistTest {
     }
 
     /** A save of a new key and a delete of PAYER-OK, the file's last entry, keep the text of every other entry. */
-    private static void assertWritesToOthersKeep(Path file) throws Exception {
+    private static void keepsOthers(Path file) throws Exception {
         String text = Files.readString(file);
         assertTrue(text.endsWith(OK_ENTRY), text);
 
@@ -101,7 +101,7 @@ class PlainTreeAllowlistTest {
      * the entry refuses; an unrelated save and delete keep it, and the newer reader still reads one shared rule.
      */
     @Test
-    void anIdentitySharedObjectSurvivesAnUnrelatedSaveAndDelete(@TempDir Path dir) throws Exception {
+    void identityIsKept(@TempDir Path dir) throws Exception {
         NewerConnection newer = new NewerConnection();
         newer.payerId = "PAYER-NEWER";
         newer.environment = "PRODUCTION";
@@ -119,7 +119,7 @@ class PlainTreeAllowlistTest {
         String entry = "entry 0 (payerId=PAYER-NEWER environment=PRODUCTION), field futureRules";
         assertRefuses(file, store -> store.save(recordFor("PAYER-NEWER").build()),
                 entry + "[0]", entry + "[1] (a YAML alias)");
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
 
         NewerConnection read = NEWER.readValue(Files.readAllBytes(file), NewerConnection[].class)[0];
         assertSame(read.futureRules.get(0), read.futureRules.get(1));
@@ -132,7 +132,7 @@ class PlainTreeAllowlistTest {
      * alias's entry keep the anchor's.
      */
     @Test
-    void aScalarAliasAcrossEntriesKeepsItsAnchor(@TempDir Path dir) throws Exception {
+    void crossEntryAlias(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-A"
@@ -154,7 +154,7 @@ class PlainTreeAllowlistTest {
                 "entry 0 (payerId=PAYER-A environment=PRODUCTION), field futureShared (a YAML anchor)");
         assertRefuses(file, store -> store.save(recordFor("PAYER-B").build()),
                 "entry 1 (payerId=PAYER-B environment=PRODUCTION), field futureShared (a YAML alias)");
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
         FileBasedConnectionStore store = new FileBasedConnectionStore(file);
         assertEquals(2, store.invalidEntries().size());
         String text = Files.readString(file);
@@ -166,7 +166,7 @@ class PlainTreeAllowlistTest {
 
     /** An anchor on a known field of a readable entry survives an unrelated save; a save that sets the field drops it. */
     @Test
-    void anAnchorOnAKnownFieldStaysUntilTheSaveSetsTheField(@TempDir Path dir) throws Exception {
+    void knownAnchorKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-A"
@@ -175,7 +175,7 @@ class PlainTreeAllowlistTest {
                   authType: "NONE"
                 """ + OK_ENTRY);
 
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
 
         new FileBasedConnectionStore(file).save(recordFor("PAYER-A").baseUrl("https://a2.example/r4").build());
         assertEquals("https://a2.example/r4", new FileBasedConnectionStore(file).findAll().get(0).baseUrl());
@@ -183,7 +183,7 @@ class PlainTreeAllowlistTest {
 
     /** YAML's own tags, which agree with their values, are explicit tags too: the generator cannot keep them. */
     @Test
-    void anExplicitStandardTagIsKeptOrRefused(@TempDir Path dir) throws Exception {
+    void standardTagKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - payerId: "PAYER-T"
@@ -200,7 +200,7 @@ class PlainTreeAllowlistTest {
         assertRefuses(file, store -> store.save(recordFor("PAYER-T").build()),
                 entry + "futureText (a YAML tag)", entry + "futureInt (a YAML tag)",
                 entry + "futureMap (a YAML tag)", entry + "futureSeq (a YAML tag)");
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
     }
 
     /**
@@ -208,7 +208,7 @@ class PlainTreeAllowlistTest {
      * does not report a tag on a key at all, which is why the allowlist reads the YAML events themselves.
      */
     @Test
-    void aTagOrAnchorOnAKeyIsKeptOrRefused(@TempDir Path dir) throws Exception {
+    void keyTagKept(@TempDir Path dir) throws Exception {
         Path file = dir.resolve("connections.yaml");
         Files.writeString(file, """
                 - &k payerId: "PAYER-K"
@@ -227,7 +227,7 @@ class PlainTreeAllowlistTest {
                 "entry 0 (payerId=PAYER-K environment=PRODUCTION), field futureKey (a YAML anchor on its key)");
         assertRefuses(file, store -> store.save(recordFor("PAYER-T").build()),
                 "entry 1 (payerId=PAYER-T environment=PRODUCTION), field futureKey (a YAML tag on its key)");
-        assertWritesToOthersKeep(file);
+        keepsOthers(file);
     }
 
     /** A second YAML document is never read, and a rewrite would drop it: writes refuse; reads go on. */
