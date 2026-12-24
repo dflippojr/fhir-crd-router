@@ -19,8 +19,8 @@ so far.
   only `ACTIVE` records and refuses `INACTIVE` and `DEPRECATED` ones;
   `CdsHooksClient.verify` still runs on any status). One stored entry the
   store cannot read, such as one a newer version wrote, fails only lookups of
-  its own payer, with `InvalidConnectionRecordException`; writes keep it as
-  read, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
+  its own payer, with `InvalidConnectionRecordException`; a write to another
+  entry keeps its text, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
   never holds a secret, only opaque `credentialRef` / `mtlsCredentialRef`
   references into a `CredentialProvider`. It also holds the opt-in
   `core.audit` package: an append-only JSONL audit trail, store and

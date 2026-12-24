@@ -555,7 +555,9 @@ never fail the whole catalog for one entry.
   string, a time and an enum field, against the old binding and through a
   rewrite. (Five automated review rounds on #238 found one shape at a time
   while items were bound from the tree.)
-- **Known limit: a rewrite writes back only a plain tree.** Jackson's YAML
+- **Known limit: a rewrite writes back only a plain tree.** (Since #239 this
+  holds only for an entry that is written anew; see "A write changes only its
+  own entry's text" below.) Jackson's YAML
   generator writes no tag, anchor or alias, and quotes a number with a
   leading zero; a tree keeps one value per mapping key. Each loss can change
   how an entry binds or break a newer reader, so the owner chose an
@@ -611,7 +613,7 @@ never fail the whole catalog for one entry.
     3 found anchors and aliases, and the owner replaced the blocklist with
     this allowlist. Accepting the loss (option 1) and taking round 3 as a
     follow-up were both rejected. A lossless emitter, or a rewrite that
-    splices only the changed entry's bytes, is #239.
+    splices only the changed entry's bytes, is #239 (the splice was built).
 - **Lookup.** `findAll` returns the readable records. `findByPayerIdAndEnvironment`
   for an invalid entry's key, and `findByPayerId` for its payer, throw
   `InvalidConnectionRecordException`, a `RouterException`. `findByPayerId`
@@ -620,8 +622,8 @@ never fail the whole catalog for one entry.
   message names payer, environment, entry index and problem class only; the
   Jackson exception is not attached as the cause, because its message can
   quote a field value (as with #164's token).
-- **Write.** `save` and `delete` rebuild the file from the raw nodes. An entry
-  they do not touch is written back as read. `save` lays the record's fields
+- **Write.** `save` and `delete` rebuild the file from the raw nodes (until
+  #239). An entry they do not touch is written back as read. `save` lays the record's fields
   over its key's node in place, so an unknown field survives, and appends a new
   key. `delete` removes an invalid entry by key, which is the repair path.
   Saving an existing key now keeps its position; it used to move it to the
@@ -677,3 +679,46 @@ The owner accepted these on 2026-11-17.
   class-path consumer from calling them.
 - **The stores stay in `directory-core`.** Split them out when a consumer needs
   the client SDK without the stores.
+
+## A write changes only its own entry's text (2026-12-24, #239)
+
+`FileBasedConnectionStore` used to rebuild the whole file from a tree on every
+`save` and `delete`. That lost every comment and quoting style, and an entry
+with a tag, anchor or duplicate key blocked a write to any other entry. Now a
+write replaces only that connection's part of the file. Every other byte is
+copied.
+
+- **The owner's allowlist rule (#231) was not dropped.** It stays for whatever
+  is still written anew: the saved entry, and every entry of a list in flow
+  style. An entry that is only copied needs no rule, because nothing of it goes
+  through the YAML generator.
+- **Where an entry is.** From the start of its dash's line to the end of the
+  line that holds its last value. The places come from SnakeYAML's scanner
+  tokens, not from the events: the end of a block's event lies past the comments
+  after it, and the events do not show the dash. Marks count code points, so
+  the text is cut as code points.
+- **Comments and blank lines between entries belong to no entry and stay.** A
+  comment above a deleted entry then stands above the next one. Guessing which
+  comment describes which entry could delete a note someone needs, and a stale
+  comment can be removed by hand. The saved entry's own comments, quoting and
+  layout are lost, as before.
+- **Refused, with the file unchanged:** removing or replacing an entry whose
+  anchor an alias in another entry stands for (the last anchor of that name
+  before the alias, since taking it away would silently hand the alias to an
+  earlier one); a tag or anchor on the list itself; a second document; and what
+  the allowlist refuses in an entry that is written anew.
+- **The new text is parsed before it replaces the file.** Each copied entry
+  must have the same YAML events and bind as before, and each written entry must
+  read back as the tree that was meant. `createdAt` and `updatedAt` are compared
+  through the events only, because a record with none takes the time of the
+  read. Two cases are known to end here: a new entry after a block scalar with
+  no line end at the end of the file (the line end would join the value), and a
+  delete that brings a blank line, or a comment indented as deep, right behind a
+  block scalar.
+- **A list in flow style** (`[{...}]`) is written anew as a block list, so there
+  an entry outside the plain tree still blocks every write. The same path
+  handles `[]`, `null` and an empty document. Comments around the list stay.
+- **A list left with no entry** is written as `[]`, in the place of the last
+  entry, so the file still holds a list.
+- **Not chosen:** a lossless YAML emitter, the other way out that #231 named. It
+  would have to reproduce every layout, where a copy cannot get one wrong.
