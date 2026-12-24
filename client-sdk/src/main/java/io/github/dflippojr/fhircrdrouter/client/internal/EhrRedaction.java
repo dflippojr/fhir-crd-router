@@ -94,8 +94,9 @@ public final class EhrRedaction {
      * <ul>
      * <li>for a {@code RuntimeException}, what {@link #exception} returns;
      * <li>for an {@code Error}, a fresh copy built by the same rules, which is an {@code Error} too: callers and
-     *     frameworks treat one differently. A public JDK class stays the same; any other becomes a plain
-     *     {@code Error} whose message names it;
+     *     frameworks treat one differently. {@link AssertionError} and a public {@code java.*} class with a public
+     *     {@code (String)} constructor keep their class; any other becomes a plain {@code Error} whose message
+     *     names it;
      * <li>for a checked exception, which only code that does not declare it can throw here, a
      *     {@link RouterException} whose message names it.
      * </ul>

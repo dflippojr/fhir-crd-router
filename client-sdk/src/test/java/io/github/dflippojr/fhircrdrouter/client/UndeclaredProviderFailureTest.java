@@ -14,6 +14,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 import org.junit.jupiter.params.provider.MethodSource;
 
+import java.io.IOError;
 import java.io.IOException;
 import java.io.PrintWriter;
 import java.io.StringWriter;
@@ -96,9 +97,10 @@ class UndeclaredProviderFailureTest {
         BARE_THROWABLE(new Throwable(TEXT), RouterException.class),
         ASSERTION(new AssertionError(TEXT), AssertionError.class),
         LINKAGE(new NoClassDefFoundError(TEXT), NoClassDefFoundError.class),
+        NO_STRING_CONSTRUCTOR(new IOError(new IOException(TEXT)), Error.class),
         OWN_ERROR(new OwnError(TEXT), Error.class),
         IN_THE_CAUSE(new Error("clean", new IOException(TEXT)), Error.class),
-        NO_READABLE_MESSAGE(new Unreadable(), RouterException.class);
+        NO_READABLE_MESSAGE(new Unreadable(), Error.class);
 
         private final Throwable thrown;
         private final Class<? extends Throwable> replacement;
@@ -179,7 +181,7 @@ class UndeclaredProviderFailureTest {
     }
 
     /** Its text cannot be read, and the attempt throws text of its own. */
-    private static final class Unreadable extends Throwable {
+    private static final class Unreadable extends Error {
         @Override
         public String getMessage() {
             throw new IllegalStateException(TEXT);

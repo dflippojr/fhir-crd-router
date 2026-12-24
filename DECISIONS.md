@@ -766,7 +766,7 @@ with Lombok's `@SneakyThrows`, can throw one.
 `CredentialProvider.resolve` declares no checked exception, but a provider in
 Kotlin or Groovy, or one with Lombok's `@SneakyThrows`, can throw one.
 
-- **Any `Exception` a provider throws is a failed read,** with the same
+- **Anything a provider throws except an `Error` is a failed read,** with the same
   `RouterException` and `verify` report as a `RuntimeException`. An `IOException`
   used to be reported as a transport failure of the payer call. After an
   `InterruptedException` the thread stays interrupted.
@@ -777,5 +777,7 @@ Kotlin or Groovy, or one with Lombok's `@SneakyThrows`, can throw one.
 - **An `Error` is copied by those rules too, and stays an `Error`.** Letting it
   pass would need a reason why its text is always safe, and a provider can write
   any text. Turning it into an exception would hide it from callers and frameworks
-  that treat errors differently. A JDK class keeps its class. The waiting calls of
-  a shared token fetch get the same copy.
+  that treat errors differently. `AssertionError` and a public `java.*` class with a
+  public `(String)` constructor keep their class; any other, `java.io.IOError` for
+  one, becomes a plain `Error` that names it. The waiting calls of a shared token
+  fetch get the same copy.

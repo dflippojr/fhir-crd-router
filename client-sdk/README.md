@@ -643,8 +643,9 @@ public JDK or SDK exception with a public `(String)` constructor
 (`IllegalArgumentException`, `RouterException`, ...) is rebuilt as the same class.
 Any other class, such as your own credential provider's exception type, becomes a
 `RouterException` naming it. An `Error` is replaced by the same rules and stays an
-`Error`: a class of the JDK is kept, any other becomes a plain `Error` naming it. A call whose request has no `fhirAuthorization`
-throws its exceptions unchanged. So does an `AuditPersistenceException` from an
+`Error`: `AssertionError` and a public `java.*` class with a public `(String)`
+constructor keep their class, any other becomes a plain `Error` naming it. A call
+whose request has no `fhirAuthorization` throws its exceptions unchanged. So does an `AuditPersistenceException` from an
 audited credential provider: callers must receive it by type, and it holds only a
 fixed message, an operation state and ids. When concurrent calls share one token
 fetch and it fails, the failure is redacted with the context of the call that sent

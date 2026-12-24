@@ -31,7 +31,7 @@ final class CredentialLookup {
             this.phase = phase;
         }
 
-        CredentialFailure(String message, PayerCallPhase phase, Exception cause) {
+        CredentialFailure(String message, PayerCallPhase phase, Throwable cause) {
             super(message, cause);
             this.phase = phase;
         }
@@ -55,7 +55,7 @@ final class CredentialLookup {
      * copied, since it may describe secret material.
      */
     static final class CredentialReadException extends CredentialFailure {
-        CredentialReadException(String message, PayerCallPhase phase, Exception cause) {
+        CredentialReadException(String message, PayerCallPhase phase, Throwable cause) {
             super(message, phase, cause);
         }
     }
@@ -87,14 +87,14 @@ final class CredentialLookup {
      * Resolves a reference, wrapping a provider failure in a {@link RouterException} that keeps the
      * original as its cause. That includes a checked exception, which a provider in Kotlin or Groovy, or one with
      * Lombok's {@code @SneakyThrows}, can throw without declaring it. An {@link AuditPersistenceException} is not
-     * wrapped: callers must see it.
+     * wrapped, since callers must see it, and neither is an {@link Error}.
      */
     Optional<String> resolveCredential(ConnectionRecord record, String ref, PayerCallPhase phase) {
         try {
             return credentialProvider.resolve(ref);
-        } catch (AuditPersistenceException e) {
+        } catch (AuditPersistenceException | Error e) {
             throw e;
-        } catch (Exception e) {
+        } catch (Throwable e) {
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
