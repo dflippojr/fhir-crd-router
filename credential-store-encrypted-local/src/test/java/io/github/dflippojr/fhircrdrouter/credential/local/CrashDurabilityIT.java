@@ -17,6 +17,7 @@ import java.nio.file.Path;
 import java.nio.file.attribute.PosixFilePermissions;
 import java.time.Duration;
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -25,14 +26,20 @@ import java.util.Optional;
 import java.util.Properties;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CompletionService;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorCompletionService;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Stream;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -48,18 +55,26 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *
  * <p>The seed is printed; {@code -Dcrash.seed=<seed>} repeats the same operations and kill delays
  * (where a kill lands still depends on timing).
+ *
+ * <p>Each child has its own time limit, {@link #CHILD_LIMIT}, so a busy computer makes the run longer but does
+ * not fail it (#285). The limit on the whole test only ends a hang in this JVM.
  */
+@Timeout(value = 30, unit = TimeUnit.MINUTES)
 class CrashDurabilityIT {
 
     private static final int LANES = 4;
     private static final int ITERATIONS_PER_LANE = 25;
     private static final int MAX_KILL_DELAY_MS = 250;
+    /**
+     * How long one child may take to acknowledge its first writes, and to be gone once killed. It takes a
+     * second or two, and a few on a busy computer.
+     */
+    private static final Duration CHILD_LIMIT = Duration.ofSeconds(60);
     private static final boolean POSIX = FileSystems.getDefault().supportedFileAttributeViews().contains("posix");
     /** The reference the parent's probe write puts and removes; children name theirs {@code i<n>-<m>}. */
     private static final String PROBE = "probe-120";
 
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aKilledWriterNeverLosesAnAcknowledgedSecretOrReplacesTheKey(@TempDir Path root) throws Exception {
         long seed = Long.getLong("crash.seed", System.nanoTime());
         System.out.println("CrashDurabilityIT (credential store): seed " + seed + ", " + LANES + " lanes x "
@@ -69,17 +84,20 @@ class CrashDurabilityIT {
         ExecutorService pool = Executors.newFixedThreadPool(LANES);
         List<LaneResult> results = new ArrayList<>();
         try {
-            List<Future<LaneResult>> lanes = new ArrayList<>();
+            CompletionService<LaneResult> lanes = new ExecutorCompletionService<>(pool);
             for (int lane = 0; lane < LANES; lane++) {
                 Lane task = new Lane(lane, root.resolve("lane-" + lane), seeds.nextLong());
-                lanes.add(pool.submit(task::run));
+                lanes.submit(task::run);
             }
-            for (Future<LaneResult> lane : lanes) {
-                results.add(lane.get());
+            // The first lane to fail ends the run, whatever the others are doing.
+            for (int lane = 0; lane < LANES; lane++) {
+                results.add(lanes.take().get());
             }
         } finally {
             pool.shutdownNow();
+            pool.awaitTermination(CHILD_LIMIT.toSeconds(), TimeUnit.SECONDS);
         }
+        results.sort(Comparator.comparingInt(LaneResult::lane));
 
         int kills = results.stream().mapToInt(LaneResult::kills).sum();
         int acknowledged = results.stream().mapToInt(LaneResult::acknowledged).sum();
@@ -97,17 +115,28 @@ class CrashDurabilityIT {
 
     /** #135: startup slower than the entire kill window must still leave acknowledged saves. */
     @Test
-    @Timeout(value = 60, unit = TimeUnit.SECONDS)
     void aSlowWriterStillAcknowledgesSavesBeforeItIsKilled(@TempDir Path root) throws Exception {
         long seed = 135;
         Lane lane = new Lane(0, root, seed);
         Files.createDirectories(root);
         Process child = lane.start(0, seed, MAX_KILL_DELAY_MS + 50);
-        Lane.killAfterReady(child, seed);
+        Lane.killAfterReady(child, seed, CHILD_LIMIT);
         Operations operations = Operations.read(root.resolve("operations.log"));
         assertTrue(operations.acknowledgedOf("put").size() >= 2,
                 "a slow child was killed before two saves were acknowledged: " + operations.acknowledged);
         lane.check(operations, 0, "slow child seed " + seed);
+    }
+
+    /** #285: a child that never gets to work fails the run once its limit is over, and does not outlive it. */
+    @Test
+    void aHungWriterFailsAtItsLimit(@TempDir Path root) throws Exception {
+        Process child = new Lane(0, root, 285).start(0, 285, Integer.MAX_VALUE);
+
+        AssertionError failure = assertThrows(AssertionError.class,
+                () -> Lane.killAfterReady(child, 285, Duration.ofSeconds(2)));
+
+        assertTrue(failure.getMessage().startsWith("child was not ready within PT2S"), failure.getMessage());
+        assertFalse(child.isAlive());
     }
 
     record LaneResult(int lane, long seed, int kills, int acknowledged, int killedMidOperation, int keysCreated,
@@ -145,7 +174,7 @@ class CrashDurabilityIT {
                 long iterationSeed = random.nextLong();
                 iterationSeeds.add(iterationSeed);
                 Process child = start(iteration, iterationSeed);
-                killAfterReady(child, iterationSeed);
+                killAfterReady(child, iterationSeed, CHILD_LIMIT);
                 String where = "lane " + lane + " iteration " + iteration + " seed " + iterationSeed;
                 Operations operations = Operations.read(log);
                 check(operations, iteration, where);
@@ -158,14 +187,16 @@ class CrashDurabilityIT {
                     operations.acknowledgedOf("create").size(), leftovers, iterationSeeds);
         }
 
-        private static void killAfterReady(Process child, long iterationSeed) throws IOException, InterruptedException {
+        private static void killAfterReady(Process child, long iterationSeed, Duration limit) throws Exception {
+            boolean gone;
             try {
-                awaitReady(child);
+                awaitReady(child, limit);
                 Thread.sleep(new Random(iterationSeed).nextInt(MAX_KILL_DELAY_MS));
             } finally {
                 child.destroyForcibly();
-                child.waitFor();
+                gone = child.waitFor(limit.toMillis(), TimeUnit.MILLISECONDS);
             }
+            assertTrue(gone, "child was not gone within " + limit + " of being killed");
         }
 
         private Process start(int iteration, long iterationSeed) throws IOException {
@@ -185,7 +216,29 @@ class CrashDurabilityIT {
             return new ProcessBuilder(command).redirectErrorStream(true).start();
         }
 
-        private static void awaitReady(Process child) throws IOException {
+        /** Reads on a thread of its own: a read from a child that hangs ends only when the child is killed. */
+        private static void awaitReady(Process child, Duration limit) throws Exception {
+            CompletableFuture<Void> ready = new CompletableFuture<>();
+            Thread reader = new Thread(() -> {
+                try {
+                    readUntilReady(child);
+                    ready.complete(null);
+                } catch (Throwable t) {
+                    ready.completeExceptionally(t);
+                }
+            }, "crash-child-output");
+            reader.setDaemon(true);
+            reader.start();
+            try {
+                ready.get(limit.toMillis(), TimeUnit.MILLISECONDS);
+            } catch (TimeoutException e) {
+                throw new AssertionError("child was not ready within " + limit, e);
+            } catch (ExecutionException e) {
+                throw new IllegalStateException("child failed before it was ready", e.getCause());
+            }
+        }
+
+        private static void readUntilReady(Process child) throws IOException {
             BufferedReader out = new BufferedReader(new InputStreamReader(child.getInputStream(), StandardCharsets.UTF_8));
             String line;
             StringBuilder seen = new StringBuilder();

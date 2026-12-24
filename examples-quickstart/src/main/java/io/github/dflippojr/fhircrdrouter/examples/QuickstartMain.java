@@ -42,7 +42,7 @@ import java.util.Map;
  * record {@code lastVerifiedAt}, then make a real CDS Hooks discovery + hook
  * call against the pretend payer via {@link CdsHooksClient}.
  *
- * <p>Run with {@code ./mvnw install -DskipTests} then
+ * <p>Run with {@code ./mvnw install -DskipTests -DskipITs} then
  * {@code ./mvnw -pl examples-quickstart exec:java} from the repo root.
  */
 public final class QuickstartMain {
