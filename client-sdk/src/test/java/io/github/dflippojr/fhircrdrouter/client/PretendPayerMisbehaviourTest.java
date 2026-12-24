@@ -46,7 +46,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void behaving_discoveryIsValidAndEveryServiceAnswers() {
+    void behaving_everyServiceAnswers() {
         ConnectionVerification report = client.verify(open);
         assertTrue(report.ok(), report.toString());
 
@@ -92,7 +92,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void tooLarge_theCallFailsAndTheLimitItselfIsAccepted() {
+    void tooLarge_theCallFailsAboveTheLimit() {
         payer.misbehaveOnce(Misbehaviour.tooLarge(CdsHooksClient.MAX_RESPONSE_BYTES + 1L))
                 .misbehaveOnce(Misbehaviour.tooLarge(CdsHooksClient.MAX_RESPONSE_BYTES));
 
@@ -129,7 +129,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void retryAfter_isReportedAndNotRetriedByDefault() {
+    void retryAfter_isNotRetriedByDefault() {
         payer.misbehaveOnce(Misbehaviour.retryAfter(429, Duration.ofSeconds(7)));
 
         PayerCallException error = hookFailure(open);
@@ -140,7 +140,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void retryAfter_isWaitedOutUnderARetryPolicyThatAllowsIt() {
+    void retryAfter_isWaitedOutUnderAPolicy() {
         payer.misbehaveOnce(Misbehaviour.retryAfter(503, Duration.ofSeconds(1)));
         long started = System.nanoTime();
 
@@ -152,7 +152,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void retryAfter_longerThanThePolicyAllowsFailsAtOnce() {
+    void retryAfter_tooLongFailsAtOnce() {
         payer.misbehave(Misbehaviour.retryAfter(503, LONG));
 
         PayerCallException error = assertThrows(PayerCallException.class,
@@ -175,7 +175,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void expiredToken_thatCannotBeReplacedFailsTheCall() {
+    void expiredToken_failsAnApiKeyCall() {
         ConnectionRecord apiKey = record(AuthType.API_KEY);
         client.callHook(apiKey, "order-sign", REQUEST);
         payer.expireTokens();
@@ -187,7 +187,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void refusedToken_isReplacedOnceAndThenTheCallFails() {
+    void refusedToken_isReplacedOnlyOnce() {
         payer.misbehave(Misbehaviour.refuseToken());
 
         assertEquals(OptionalInt.of(401), hookFailure(oauth).statusCode());
@@ -208,7 +208,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void changedServices_showInTheNextDiscoveryAndAServiceThatIsGoneIs404() {
+    void changedServices_showInTheNextDiscovery() {
         client.discoverServices(open);
         payer.changeServices(new Service("new-service", "order-sign", "Synthetic",
                 Map.of("patient", "Patient/{{context.patientId}}")));
@@ -222,7 +222,7 @@ class PretendPayerMisbehaviourTest {
     }
 
     @Test
-    void secondTry_getsTheOtherAnswerAndNothingOfTheFirst() {
+    void secondTry_getsTheOtherAnswer() {
         payer.answer("order-sign", "{\"cards\":[{\"summary\":\"first\",\"indicator\":\"info\"}]}", "{\"cards\":[]}")
                 .misbehaveOnce(Misbehaviour.status(502));
 

@@ -45,7 +45,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void offersEveryCrdHookAndAnswersEachWithACard() throws Exception {
+    void answersEveryCrdHookWithACard() throws Exception {
         String catalog = get("/cds-services").body();
 
         for (String hook : List.of("appointment-book", "encounter-discharge", "encounter-start", "order-dispatch",
@@ -77,7 +77,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void twoPayersRunSideBySideAndAClosedOneIsGone() throws Exception {
+    void twoPayersRunSideBySide() throws Exception {
         PretendPayer other = PretendPayer.start();
         assertNotEquals(payer.baseUrl(), other.baseUrl());
 
@@ -121,7 +121,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void changedServicesReplaceTheOldOnesAndKeepTheAnswersOfThoseThatStay() throws Exception {
+    void changedServicesKeepTheirAnswers() throws Exception {
         payer.answer("order-sign", "{\"cards\":[]}");
 
         payer.changeServices(new Service("order-sign", "order-sign", "Stays"),
@@ -151,7 +151,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void oneTimeMisbehavioursLineUpBeforeTheStandingOne() throws Exception {
+    void oneTimeMisbehavioursGoFirst() throws Exception {
         payer.misbehave(Misbehaviour.status(500)).misbehaveOnce(Misbehaviour.status(502))
                 .misbehaveOnce(Misbehaviour.status(503));
 
@@ -167,7 +167,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void expiredTokensAreTheOnesIssuedOrSeenBefore() throws Exception {
+    void expiresTokensIssuedOrSeenBefore() throws Exception {
         assertTrue(post("/token", "").body().contains("\"synthetic-token-1\""));
         assertEquals(200, getWith("Bearer own-key").statusCode());
         assertEquals(200, getWith("Basic abc").statusCode());
@@ -188,7 +188,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void recordsWhatWasSentAndPrintsNoneOfItsValues() throws Exception {
+    void recordsValuesButPrintsNone() throws Exception {
         String body = "{\"fhirAuthorization\":{\"access_token\":\"ehr-secret\"}}";
         http.send(request("/cds-services/order-sign?key=query-secret").header("Authorization", "Bearer header-secret")
                 .header("X-Api-Key", "other-secret").POST(HttpRequest.BodyPublishers.ofString(body)).build(),
@@ -238,7 +238,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void aCutOffAnswerStopsHalfwayThroughTheLengthItAnnounced() throws Exception {
+    void cutOffStopsHalfway() throws Exception {
         String normal = get("/cds-services").body();
         payer.misbehave(Misbehaviour.cutOff());
 
@@ -255,7 +255,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void aTooLargeAnswerIsAsLongAsAskedAndStillTheSameJson() throws Exception {
+    void tooLargeIsTheSameJsonAsLongAsAsked() throws Exception {
         String normal = get("/cds-services").body();
         payer.misbehave(Misbehaviour.tooLarge(200_000));
 
@@ -281,7 +281,7 @@ class PretendPayerTest {
     }
 
     @Test
-    void misbehaviourSaysWhatItIsWithoutTheRedirectTarget() {
+    void misbehaviourHidesTheRedirectTarget() {
         assertEquals("[slow(PT1S), cutOff(), tooLarge(9), notJson(), status(500), retryAfter(429, PT2S), "
                 + "refuseToken(), redirect]", List.of(Misbehaviour.slow(Duration.ofSeconds(1)), Misbehaviour.cutOff(),
                 Misbehaviour.tooLarge(9), Misbehaviour.notJson(), Misbehaviour.status(500),
