@@ -72,9 +72,14 @@ so far.
     card source/topic and `systemActions` on responses, discovery prefetch
     templates, and `CoverageInformation` parsing. FHIR resources stay as
     Jackson `JsonNode`s; there is no HAPI FHIR dependency.
+- **`test-payer`**: `PretendPayer`, a CDS Hooks server on the loopback address
+  for your own tests. It starts in one line, answers with synthetic cards,
+  goes wrong on request (slow, cut off, refused token and more) and records
+  what it was sent. `client-sdk` uses it in tests only. See the
+  [test-payer README](./test-payer/README.md).
 - **`examples-quickstart`**: a runnable example that loads sample connection
-  records from YAML, resolves a payer, and calls an in-process mock CDS
-  Hooks server on `http://localhost:8089`.
+  records from YAML, resolves a payer, and calls a pretend payer from
+  `test-payer`.
 
 ## Building
 
@@ -275,7 +280,7 @@ pushes to it. Pull requests that change the check, and dispatches with
 - `./mvnw verify` passes. The reference-server suite is skipped unless
   `CRD_RI_BASE_URL` is set. The code compiles with
   `--release 17`, and CI builds it on JDK 17 and 21.
-- The quickstart runs end-to-end against its mock server.
+- The quickstart runs end-to-end against the pretend payer.
 - The client has been tested against the HL7 Da Vinci CRD reference
   implementation, but not yet against a real payer sandbox
   ([#1](https://github.com/dflippojr/fhir-crd-router/issues/1)).

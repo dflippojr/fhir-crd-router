@@ -20,6 +20,9 @@
   <properties>
     <!-- The manifest's Automatic-Module-Name (#232): a consumer's module-info may name it, so it must not change. -->
     <automatic.module.name>io.github.dflippojr.fhircrdrouter.testpayer</automatic.module.name>
+    <!-- JaCoCo floor (see the parent pom): measured 2026-12-24 at 0.9722 line, 0.9651 branch. -->
+    <jacoco.minimum.line>0.9622</jacoco.minimum.line>
+    <jacoco.minimum.branch>0.9551</jacoco.minimum.branch>
   </properties>
 
   <!-- The JDK is all it needs. client-sdk's tests use this module, so it must never depend on client-sdk. -->

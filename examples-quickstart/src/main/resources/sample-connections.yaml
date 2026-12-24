@@ -1,7 +1,8 @@
 - payerId: "DEMO-PAYER"
-  displayName: "Demo Payer (local mock server)"
+  displayName: "Demo Payer (local pretend payer)"
   environment: "SANDBOX"
-  baseUrl: "http://localhost:8089"
+  # The quickstart fills in the address of the pretend payer it starts.
+  baseUrl: "${pretendPayer}"
   authType: "NONE"
   igVersion: "crd-2.0.1"
   status: "ACTIVE"

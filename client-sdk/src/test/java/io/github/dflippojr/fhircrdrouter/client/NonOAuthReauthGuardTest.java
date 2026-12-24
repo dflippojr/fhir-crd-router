@@ -1,25 +1,24 @@
 package io.github.dflippojr.fhircrdrouter.client;
 
-import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer;
-import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer.Reply;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.TestKeys;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.TestRecords;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.UnroutedGuard;
 import io.github.dflippojr.fhircrdrouter.core.AuthType;
 import io.github.dflippojr.fhircrdrouter.core.ConnectionRecord;
 import io.github.dflippojr.fhircrdrouter.core.CredentialProvider;
+import io.github.dflippojr.fhircrdrouter.testpayer.Misbehaviour;
+import io.github.dflippojr.fhircrdrouter.testpayer.PretendPayer;
+import io.github.dflippojr.fhircrdrouter.testpayer.Service;
 import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.EnumSource;
 
 import java.net.http.HttpClient;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,22 +39,13 @@ class NonOAuthReauthGuardTest {
     private static final CdsHookRequest REQUEST =
             new CdsHookRequest("order-sign", "instance-1", Map.of(), Map.of());
 
-    /** The hand-rolled server's answer to a path no context matched, so a request no route expects still fails. */
-    private static final Reply NOT_FOUND = new Reply(404, "<h1>404 Not Found</h1>No context found for request",
-            Map.of("Content-Type", List.of("text/html")));
-
-    private final LoopbackPayer payer = new LoopbackPayer();
+    private final PretendPayer payer = PretendPayer.start();
     private final Map<String, String> secrets = new HashMap<>();
-
-    @BeforeEach
-    void routesOnly() {
-        payer.otherwise(request -> NOT_FOUND);
-    }
 
     @AfterEach
     void stop() {
         try {
-            UnroutedGuard.assertUnroutedIsNotFound(payer);
+            UnroutedGuard.assertUnroutedIsNotFound(payer.baseUrl());
         } finally {
             payer.close();
         }
@@ -64,15 +54,11 @@ class NonOAuthReauthGuardTest {
     @ParameterizedTest
     @EnumSource(value = AuthType.class, names = {"NONE", "API_KEY", "CDS_HOOKS_JWT"})
     void ordinaryCallOnNonOAuthConnectionDoesNotReauthenticateAfter401(AuthType authType) throws Exception {
-        AtomicInteger hookRequests = new AtomicInteger();
-        AtomicInteger tokenRequests = new AtomicInteger();
-        payer.on("/cds-services/order-sign-crd", request -> hookRequests.incrementAndGet() == 1
-                ? new Reply(401, "{\"error\":\"unauthorized\"}")
-                : new Reply(200, EMPTY_RESPONSE));
-        payer.on("/token", request -> {
-            tokenRequests.incrementAndGet();
-            return new Reply(200, "{\"access_token\":\"stray\",\"expires_in\":300}");
-        });
+        Supplier<Integer> hookRequests = () -> payer.hookRequests().size();
+        Supplier<Integer> tokenRequests = () -> payer.tokenRequests().size();
+        payer.changeServices(new Service("order-sign-crd", "order-sign", "Synthetic"))
+                .answer("order-sign-crd", EMPTY_RESPONSE)
+                .misbehaveOnce(Misbehaviour.refuseToken());
 
         ConnectionRecord record = record(authType);
         CdsHooksClient client = new CdsHooksClient(HttpClient.newHttpClient(), credentials());
@@ -92,7 +78,7 @@ class NonOAuthReauthGuardTest {
             case CDS_HOOKS_JWT -> secrets.put(TestRecords.CREDENTIAL_REF, TestKeys.privateKeyPem(TestKeys.ec("secp384r1")));
             default -> throw new IllegalArgumentException("not a non-OAuth type under test: " + authType);
         }
-        return TestRecords.forAuth(authType, payer).payerId("PAYER-" + authType).tokenEndpoint(payer.url("/token"))
+        return TestRecords.forAuth(authType, payer.baseUrl()).payerId("PAYER-" + authType).tokenEndpoint(payer.tokenUrl())
                 .build();
     }
 

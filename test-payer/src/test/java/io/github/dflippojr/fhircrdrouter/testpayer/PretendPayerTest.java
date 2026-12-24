@@ -8,15 +8,18 @@ import org.junit.jupiter.params.provider.ValueSource;
 import java.io.IOException;
 import java.net.ConnectException;
 import java.net.InetAddress;
+import java.net.InetSocketAddress;
 import java.net.NetworkInterface;
 import java.net.Socket;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
@@ -67,7 +70,7 @@ class PretendPayerTest {
         for (InetAddress address : others) {
             assertThrows(IOException.class, () -> {
                 try (Socket socket = new Socket()) {
-                    socket.connect(new java.net.InetSocketAddress(address, base.getPort()), 2000);
+                    socket.connect(new InetSocketAddress(address, base.getPort()), 2000);
                 }
             }, "reachable on " + address);
         }
@@ -153,6 +156,7 @@ class PretendPayerTest {
                 .misbehaveOnce(Misbehaviour.status(503));
 
         assertEquals(502, get("/cds-services").statusCode());
+        assertEquals(payer.baseUrl() + "/token", payer.tokenUrl());
         assertEquals(200, post("/token", "").statusCode(), "a token request takes no misbehaviour");
         assertEquals(503, get("/cds-services").statusCode());
         assertEquals(500, get("/cds-services").statusCode());
@@ -211,6 +215,54 @@ class PretendPayerTest {
         assertTrue(printed.contains("POST /cds-services/order-sign?(query left out) headers=["), printed);
         assertTrue(printed.contains("body=" + body.length() + " chars"), printed);
         assertEquals("PretendPayer[" + payer.baseUrl() + ", 3 requests]", payer.toString());
+    }
+
+    @Test
+    void eachWrongAnswerLooksOnTheWireAsItShould() throws Exception {
+        payer.misbehaveOnce(Misbehaviour.notJson()).misbehaveOnce(Misbehaviour.retryAfter(429, Duration.ofSeconds(7)))
+                .misbehaveOnce(Misbehaviour.refuseToken()).misbehaveOnce(Misbehaviour.redirect("http://127.0.0.1:1/x"));
+
+        HttpResponse<String> html = get("/cds-services");
+        assertEquals(200, html.statusCode());
+        assertEquals("text/html", html.headers().firstValue("Content-Type").orElseThrow());
+        HttpResponse<String> throttled = get("/cds-services");
+        assertEquals(429, throttled.statusCode());
+        assertEquals("7", throttled.headers().firstValue("Retry-After").orElseThrow());
+        HttpResponse<String> refused = get("/cds-services");
+        assertEquals(401, refused.statusCode());
+        assertEquals("Bearer error=\"invalid_token\", error_description=\"The access token was refused\"",
+                refused.headers().firstValue("WWW-Authenticate").orElseThrow());
+        HttpResponse<String> redirect = get("/cds-services");
+        assertEquals(307, redirect.statusCode());
+        assertEquals("http://127.0.0.1:1/x", redirect.headers().firstValue("Location").orElseThrow());
+    }
+
+    @Test
+    void aCutOffAnswerStopsHalfwayThroughTheLengthItAnnounced() throws Exception {
+        String normal = get("/cds-services").body();
+        payer.misbehave(Misbehaviour.cutOff());
+
+        URI base = URI.create(payer.baseUrl());
+        String sent;
+        try (Socket socket = new Socket(base.getHost(), base.getPort())) {
+            socket.setSoTimeout(30_000);
+            socket.getOutputStream().write("GET /cds-services HTTP/1.1\r\nHost: x\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+            sent = new String(socket.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+        }
+
+        assertTrue(sent.toLowerCase(Locale.ROOT).contains("content-length: " + normal.length() + "\r\n"), sent);
+        assertEquals(normal.substring(0, normal.length() / 2), sent.substring(sent.indexOf("\r\n\r\n") + 4));
+    }
+
+    @Test
+    void aTooLargeAnswerIsAsLongAsAskedAndStillTheSameJson() throws Exception {
+        String normal = get("/cds-services").body();
+        payer.misbehave(Misbehaviour.tooLarge(200_000));
+
+        String large = get("/cds-services").body();
+
+        assertEquals(200_000, large.length());
+        assertEquals(normal, large.stripLeading());
     }
 
     @Test
