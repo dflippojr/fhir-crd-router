@@ -1,10 +1,11 @@
 package io.github.dflippojr.fhircrdrouter.client;
 
-import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer;
-import io.github.dflippojr.fhircrdrouter.client.testsupport.LoopbackPayer.Reply;
 import io.github.dflippojr.fhircrdrouter.client.testsupport.TestRecords;
+import io.github.dflippojr.fhircrdrouter.core.AuthType;
 import io.github.dflippojr.fhircrdrouter.core.ConnectionRecord;
 import io.github.dflippojr.fhircrdrouter.core.CredentialProvider;
+import io.github.dflippojr.fhircrdrouter.testpayer.Misbehaviour;
+import io.github.dflippojr.fhircrdrouter.testpayer.PretendPayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
@@ -14,7 +15,6 @@ import java.security.KeyStore;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.assertArrayEquals;
@@ -28,12 +28,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 class CdsHooksClientBuilderTest {
 
     private static final Duration SHORT = Duration.ofSeconds(3);
-    private static final Reply THROTTLED = new Reply(429, "{}", Map.of("Retry-After", List.of("0")));
-    private static final Reply SERVICES = new Reply(200, "{\"services\":[]}");
 
     private final CredentialProvider credentials = new NoSecrets();
-    private final LoopbackPayer payer = new LoopbackPayer();
-    private final ConnectionRecord record = TestRecords.none(payer).build();
+    private final PretendPayer payer = PretendPayer.start();
+    private final ConnectionRecord record = TestRecords.forAuth(AuthType.NONE, payer.baseUrl()).build();
 
     @AfterEach
     void stop() {
@@ -78,7 +76,7 @@ class CdsHooksClientBuilderTest {
 
     @Test
     void listenerAndRetryPolicyTakeEffectOnACall() {
-        payer.onSequence("/cds-services", THROTTLED, SERVICES);
+        payer.changeServices().misbehaveOnce(Misbehaviour.retryAfter(429, Duration.ZERO));
         List<Integer> statuses = new ArrayList<>();
         CdsHooksClient client = CdsHooksClient.builder(credentials).retryPolicy(new RetryPolicy(2, SHORT))
                 .exchangeListener(exchange -> statuses.add(exchange.statusCode().orElseThrow())).build();

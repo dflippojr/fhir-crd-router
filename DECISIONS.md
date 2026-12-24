@@ -722,3 +722,24 @@ copied.
   entry, so the file still holds a list.
 - **Not chosen:** a lossless YAML emitter, the other way out that #231 named. It
   would have to reproduce every layout, where a copy cannot get one wrong.
+
+## A pretend payer for tests (2026-12-24, #282)
+
+- **A module of its own that needs only the JDK.** `client-sdk` uses it in test
+  scope, so it cannot use `client-sdk`. Its service list and default answers
+  are therefore plain JSON text, and the tests of what the client does with a
+  misbehaving payer are in `client-sdk`.
+- **The quickstart has it as a normal dependency**, because the demo runs it
+  from `main`. The quickstart is not a library; no library module has it
+  outside test scope.
+- **It always takes a free port on `127.0.0.1`,** so the quickstart no longer
+  uses port 8089. `${pretendPayer}` in `sample-connections.yaml` stands for the
+  address.
+- **The default answer is one card and no FHIR resource.** Every FHIR resource
+  in a fixture is checked by the official validator (#96). The quickstart's
+  coverage-information answer therefore stays where `fhir-validator/run.sh`
+  reads it, and the quickstart passes it in.
+- **It checks no credentials.** A test asks for a refusal or an expiry instead.
+- **`LoopbackPayer` stays for the client's own tests.** It takes any function as
+  a responder and fails the test when one throws. Neither belongs in a small
+  public tool.

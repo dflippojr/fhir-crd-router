@@ -14,7 +14,7 @@
   <name>FHIR CRD Router - Quickstart Example</name>
   <description>
     Runnable example: loads sample connection records, resolves a payer, and
-    calls an in-process mock CDS Hooks server (no real payer sandbox needed).
+    calls an in-process pretend payer (no real payer sandbox needed).
   </description>
 
   <properties>
@@ -36,6 +36,12 @@
     <dependency>
       <groupId>io.github.dflippojr</groupId>
       <artifactId>client-sdk</artifactId>
+      <version>${project.version}</version>
+    </dependency>
+    <!-- The demo starts it from main, so here it is a normal dependency. In your own project give it test scope. -->
+    <dependency>
+      <groupId>io.github.dflippojr</groupId>
+      <artifactId>test-payer</artifactId>
       <version>${project.version}</version>
     </dependency>
   </dependencies>
