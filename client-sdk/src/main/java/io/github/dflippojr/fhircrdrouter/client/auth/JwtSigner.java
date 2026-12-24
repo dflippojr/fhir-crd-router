@@ -38,8 +38,6 @@ public final class JwtSigner {
     /** Both specs expect these JWTs to live no more than five minutes. */
     public static final Duration LIFETIME = Duration.ofMinutes(5);
 
-    static final String CLIENT_ASSERTION_TYPE = "urn:ietf:params:oauth:client-assertion-type:jwt-bearer";
-
     private final Clock clock;
 
     public JwtSigner() {

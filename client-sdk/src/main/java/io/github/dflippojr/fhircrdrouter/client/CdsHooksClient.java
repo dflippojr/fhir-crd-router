@@ -32,7 +32,7 @@ import java.util.List;
  * {@link HttpClient} per credential reference, built by this class and
  * restricted to TLS 1.2+. The token endpoint for OAuth2 connections is called
  * over that same client. Connections without mutual TLS use the
- * {@code HttpClient} passed to the constructor.
+ * {@code HttpClient} given to the {@link #builder builder}.
  *
  * <p>Every call first checks the record's URLs ({@code baseUrl}, {@code tokenEndpoint} for OAuth2,
  * {@code jwksUrl} when a JWT is signed): each must be an absolute {@code https} URL with a host, or
@@ -40,7 +40,7 @@ import java.util.List;
  * credential is read or a request is sent (CDS Hooks 2.0,
  * <a href="https://cds-hooks.hl7.org/2.0/#security-and-safety">Security and Safety</a>). A supplied
  * {@code HttpClient} must not follow redirects ({@link HttpClient.Redirect#NEVER}, the JDK default), since a
- * followed redirect is never checked; the constructor throws {@link IllegalArgumentException} for one that does.
+ * followed redirect is never checked; the builder throws {@link IllegalArgumentException} for one that does.
  */
 public final class CdsHooksClient {
 
@@ -53,59 +53,150 @@ public final class CdsHooksClient {
     private final MtlsClients mtlsClients;
     private final PayerCallLoop payerCalls;
 
+    private CdsHooksClient(Builder builder) {
+        HttpClient httpClient = builder.httpClient != null ? builder.httpClient
+                : HttpClient.newBuilder().sslParameters(MutualTls.sslParameters())
+                        .connectTimeout(builder.connectTimeout).build();
+        CredentialLookup credentials = new CredentialLookup(builder.credentialProvider);
+        this.mtlsClients = new MtlsClients(httpClient, credentials, builder.mtlsTrustStore, builder.connectTimeout);
+        this.payerCalls = new PayerCallLoop(httpClient, builder.requestTimeout, builder.exchangeListener, mtlsClients,
+                credentials);
+        payerCalls.retryPolicy(builder.retryPolicy);
+    }
+
+    /**
+     * Starts a client that reads its secrets from {@code credentialProvider}. Every other setting has a default:
+     * {@code CdsHooksClient.builder(provider).build()} is a working client.
+     */
+    public static Builder builder(CredentialProvider credentialProvider) {
+        return new Builder(Objects.requireNonNull(credentialProvider, "credentialProvider"));
+    }
+
+    /**
+     * Settings for a {@link CdsHooksClient}. Each method checks its argument at once. A built client keeps the
+     * settings it was built with, so a builder may be changed and used again. Not thread safe.
+     */
+    public static final class Builder {
+        private final CredentialProvider credentialProvider;
+        private HttpClient httpClient;
+        private KeyStore mtlsTrustStore;
+        private Duration requestTimeout = DEFAULT_REQUEST_TIMEOUT;
+        private Duration connectTimeout = DEFAULT_CONNECT_TIMEOUT;
+        private PayerExchangeListener exchangeListener = PayerExchangeListener.NOOP;
+        private RetryPolicy retryPolicy = RetryPolicy.NONE;
+
+        private Builder(CredentialProvider credentialProvider) {
+            this.credentialProvider = credentialProvider;
+        }
+
+        /**
+         * The client for connections without mutual TLS; by default the SDK builds one restricted to TLS 1.2+.
+         * It keeps its own connect timeout. It must not follow redirects, which would bypass the https check on
+         * the record's URLs (#156): one that does throws {@link IllegalArgumentException}.
+         */
+        public Builder httpClient(HttpClient httpClient) {
+            this.httpClient = EndpointUrls.requireNoRedirects(Objects.requireNonNull(httpClient, "httpClient"));
+            return this;
+        }
+
+        /**
+         * Server certificates to trust on mutual TLS connections, for example a sandbox's private CA, or
+         * {@code null} for the JVM default, which is the default here too.
+         */
+        public Builder mtlsTrustStore(KeyStore mtlsTrustStore) {
+            this.mtlsTrustStore = mtlsTrustStore;
+            return this;
+        }
+
+        /** The longest one HTTP exchange may take, response body included; {@link #DEFAULT_REQUEST_TIMEOUT} by default. */
+        public Builder requestTimeout(Duration requestTimeout) {
+            this.requestTimeout = positiveTimeout(requestTimeout);
+            return this;
+        }
+
+        /**
+         * The connect timeout of the clients the SDK builds; {@link #DEFAULT_CONNECT_TIMEOUT} by default. With
+         * {@link #httpClient(HttpClient)} it applies to mutual TLS connections only.
+         */
+        public Builder connectTimeout(Duration connectTimeout) {
+            this.connectTimeout = positiveTimeout(connectTimeout);
+            return this;
+        }
+
+        /** Told about each HTTP attempt, redacted; none by default. */
+        public Builder exchangeListener(PayerExchangeListener exchangeListener) {
+            this.exchangeListener = Objects.requireNonNull(exchangeListener, "exchangeListener");
+            return this;
+        }
+
+        /**
+         * Opts in to bounded retry of 429 and 503 responses that carry {@code Retry-After};
+         * {@link RetryPolicy#NONE} by default. CDS Hooks calls are interactive, so keep the limits small.
+         */
+        public Builder retryPolicy(RetryPolicy retryPolicy) {
+            this.retryPolicy = Objects.requireNonNull(retryPolicy, "retryPolicy");
+            return this;
+        }
+
+        public CdsHooksClient build() {
+            return new CdsHooksClient(this);
+        }
+    }
+
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(CredentialProvider credentialProvider) {
-        this(credentialProvider, DEFAULT_REQUEST_TIMEOUT, DEFAULT_CONNECT_TIMEOUT);
+        this(new Builder(credentialProvider));
     }
 
-    /** Builds the default client with explicit request and connection budgets. */
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(CredentialProvider credentialProvider, Duration requestTimeout, Duration connectTimeout) {
-        this(credentialProvider, requestTimeout, connectTimeout, PayerExchangeListener.NOOP);
+        this(new Builder(credentialProvider).requestTimeout(requestTimeout).connectTimeout(connectTimeout));
     }
 
-    /** Builds the default client with timeouts and a redacted exchange listener. */
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(CredentialProvider credentialProvider, Duration requestTimeout, Duration connectTimeout,
                           PayerExchangeListener exchangeListener) {
-        this(HttpClient.newBuilder().sslParameters(MutualTls.sslParameters())
-                .connectTimeout(positiveTimeout(connectTimeout)).build(), credentialProvider, null,
-                requestTimeout, connectTimeout, exchangeListener);
+        this(new Builder(credentialProvider).requestTimeout(requestTimeout).connectTimeout(connectTimeout)
+                .exchangeListener(exchangeListener));
     }
 
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(HttpClient httpClient, CredentialProvider credentialProvider) {
-        this(httpClient, credentialProvider, null);
+        this(new Builder(credentialProvider).httpClient(httpClient));
     }
 
-    /**
-     * @param mtlsTrustStore server certificates to trust on mutual TLS connections,
-     *     or {@code null} for the JVM default (e.g. to trust a sandbox's private CA)
-     */
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(HttpClient httpClient, CredentialProvider credentialProvider, KeyStore mtlsTrustStore) {
-        this(httpClient, credentialProvider, mtlsTrustStore, DEFAULT_REQUEST_TIMEOUT, DEFAULT_CONNECT_TIMEOUT);
+        this(new Builder(credentialProvider).httpClient(httpClient).mtlsTrustStore(mtlsTrustStore));
     }
 
-    /** A supplied client retains its own connect timeout; connectTimeout applies to SDK-built mTLS clients. */
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(HttpClient httpClient, CredentialProvider credentialProvider, KeyStore mtlsTrustStore,
                           Duration requestTimeout, Duration connectTimeout) {
-        this(httpClient, credentialProvider, mtlsTrustStore, requestTimeout, connectTimeout, PayerExchangeListener.NOOP);
+        this(new Builder(credentialProvider).httpClient(httpClient).mtlsTrustStore(mtlsTrustStore)
+                .requestTimeout(requestTimeout).connectTimeout(connectTimeout));
     }
 
-    /** Same timeout semantics, with a listener invoked after each HTTP attempt. */
+    /** @deprecated use {@link #builder(CredentialProvider)}; removed before 1.0. */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient(HttpClient httpClient, CredentialProvider credentialProvider, KeyStore mtlsTrustStore,
                           Duration requestTimeout, Duration connectTimeout, PayerExchangeListener exchangeListener) {
-        Objects.requireNonNull(exchangeListener, "exchangeListener");
-        positiveTimeout(requestTimeout);
-        positiveTimeout(connectTimeout);
-        // A followed redirect would bypass the https check on the record's URLs (#156).
-        EndpointUrls.requireNoRedirects(Objects.requireNonNull(httpClient));
-        CredentialLookup credentials = new CredentialLookup(credentialProvider);
-        this.mtlsClients = new MtlsClients(httpClient, credentials, mtlsTrustStore, connectTimeout);
-        this.payerCalls = new PayerCallLoop(httpClient, requestTimeout, exchangeListener, mtlsClients, credentials);
+        this(new Builder(credentialProvider).httpClient(httpClient).mtlsTrustStore(mtlsTrustStore)
+                .requestTimeout(requestTimeout).connectTimeout(connectTimeout).exchangeListener(exchangeListener));
     }
 
     /**
-     * Opts in to bounded retry of 429 and 503 responses that carry {@code Retry-After}; off by default.
-     * Each attempt is reported to the {@link PayerExchangeListener}. CDS Hooks calls are interactive,
-     * so keep the limits small. Returns this client.
+     * Changes the retry policy of this client, for every thread that uses it. Returns this client.
+     *
+     * @deprecated use {@link Builder#retryPolicy(RetryPolicy)}; removed before 1.0.
      */
+    @Deprecated(forRemoval = true)
     public CdsHooksClient retryPolicy(RetryPolicy policy) {
         payerCalls.retryPolicy(Objects.requireNonNull(policy, "policy"));
         return this;

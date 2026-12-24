@@ -19,6 +19,8 @@
   </description>
 
   <properties>
+    <!-- The manifest's Automatic-Module-Name (#232): a consumer's module-info may name it, so it must not change. -->
+    <automatic.module.name>io.github.dflippojr.fhircrdrouter.credential.local</automatic.module.name>
     <!-- JaCoCo floor (see the parent pom): measured 2026-10-31 on Windows, the lowest CI leg, at 0.9084 line, 0.9000 branch (Windows skips POSIX permission branches; Linux measured 2026-10-30 at 0.9477 line, 0.9286 branch). -->
     <jacoco.minimum.line>0.8984</jacoco.minimum.line>
     <jacoco.minimum.branch>0.8900</jacoco.minimum.branch>
@@ -41,4 +43,20 @@
       <scope>test</scope>
     </dependency>
   </dependencies>
+
+  <build>
+    <plugins>
+      <plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-jar-plugin</artifactId>
+        <configuration>
+          <archive>
+            <manifestEntries>
+              <Automatic-Module-Name>${automatic.module.name}</Automatic-Module-Name>
+            </manifestEntries>
+          </archive>
+        </configuration>
+      </plugin>
+    </plugins>
+  </build>
 </project>

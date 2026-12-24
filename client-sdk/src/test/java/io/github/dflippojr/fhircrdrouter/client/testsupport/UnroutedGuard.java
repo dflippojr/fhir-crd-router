@@ -25,7 +25,12 @@ public final class UnroutedGuard {
 
     /** Sends a GET to {@link #PATH} on {@code payer} and fails unless the status is 404. */
     public static void assertUnroutedIsNotFound(LoopbackPayer payer) {
-        HttpRequest request = HttpRequest.newBuilder(URI.create(payer.url(PATH))).timeout(TIMEOUT).GET().build();
+        assertUnroutedIsNotFound(payer.origin());
+    }
+
+    /** Sends a GET to {@link #PATH} on the server at {@code origin} and fails unless the status is 404. */
+    public static void assertUnroutedIsNotFound(String origin) {
+        HttpRequest request = HttpRequest.newBuilder(URI.create(origin + PATH)).timeout(TIMEOUT).GET().build();
         int status;
         try {
             status = HttpClient.newBuilder().connectTimeout(TIMEOUT).build()

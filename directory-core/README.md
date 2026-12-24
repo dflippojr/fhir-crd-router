@@ -9,7 +9,8 @@ Core contracts and the default implementations:
   The optional `mtlsCredentialRef` adds mutual TLS on top of any of them. See
   the `client-sdk` README for which fields each auth type needs.
 - `ConnectionStore` — pluggable persistence; `FileBasedConnectionStore` is
-  the v1 default (flat YAML file, whole-file read/rewrite). Writes are atomic
+  the v1 default (flat YAML file, read and written whole). A write changes only
+  the text of its own entry; see "What a write changes" below. Writes are atomic
   (temp file + move), so a crash never leaves a partial file, but there is no
   cross-process locking: one process must own the file.
   One entry this version cannot read (a missing required field, or a property
@@ -57,6 +58,48 @@ if (report.ok()) {
 
 Through `AuditedConnectionStore`, that save is recorded as `connection.update`
 with `lastVerifiedAt` as the only changed field.
+
+## What a write changes
+
+`save` and `delete` change only the text of the entry they are about. Every
+other entry, comment and blank line stays byte for byte, whatever it holds:
+tags, anchors, a newer version's fields, quoting, CRLF line ends.
+
+- `save` of a new key adds an entry at the end of the list. The text before it
+  is unchanged.
+- `save` over a stored key writes that entry anew, in place. Fields this version
+  does not know survive; the entry's own comments, quoting and layout do not.
+- `delete` removes the lines from the entry's dash to its last value. A comment
+  above the entry belongs to no entry, so it stays, and then stands above the
+  next one. A list left with no entry is written as `[]`.
+- A list in flow style (`[{...}]`) is written anew as a list in block style.
+  Comments inside the brackets are lost; those around it stay.
+
+A write refuses with a `RouterException`, and leaves the file as it was, when:
+
+- an entry it writes anew holds something the YAML writer cannot keep: an
+  anchor, an alias, any explicit tag (`!!str 3`, a newer version's type id
+  `!<limit>`), a duplicate key, or a number with a leading zero in a field
+  this version does not know. A field the save sets is written over, so it does
+  not count. In a flow list this holds for every entry that stays, not only the
+  saved one;
+- it would remove or replace an entry whose anchor another entry uses;
+- the list itself has a tag or an anchor, or the file holds a second YAML
+  document (even after an empty or `null` first one);
+- the new text, parsed before it replaces the file, would not read back as it
+  should. This happens when a block scalar would take in the text next to it:
+  adding an entry after a block scalar (`|` or `>`) with no line end at the end
+  of the file, or deleting the entry between a `|+` scalar and a blank line. It
+  also happens when the file would grow over the YAML parser's 3 MB limit;
+- the record, or a field the save keeps from the stored entry, holds text the
+  YAML writer cannot keep: the first half of a surrogate pair with another
+  character after it.
+
+Where one stored entry is the cause, the message names that entry and, where
+there is one, the field. Where the record is the cause, it names the record's
+field and says to change the record. It says to edit the file by hand only where
+the stored file is the cause. It never shows a value.
+
 ## Unreadable entries
 
 `FileBasedConnectionStore` binds each list entry on its own. An entry it cannot
@@ -73,21 +116,11 @@ for (FileBasedConnectionStore.InvalidEntry bad : store.invalidEntries()) {
 `InvalidConnectionRecordException` (a `RouterException`) with the payer,
 environment and problem class, never a field value. To repair it, `save` a
 complete record with the same key, which lays its fields over the stored entry
-in place, or `delete` the key. A field this version does not know is kept by
-both, so an entry a newer version wrote stays unreadable here after an older
+in place, or `delete` the key. A field this version does not know is kept by a
+save, so an entry a newer version wrote stays unreadable here after an older
 writer's update. An entry whose environment this version does not know matches
-no key, so only a hand edit removes it. `save` and `delete` also refuse,
-naming the entry and field, while an entry they would write is not a plain
-YAML tree: an anchor, an alias, any explicit tag (`environment: !!float 2`,
-`!!str 3`, a newer version's type id `!<limit>`) or a duplicate key. The
-writer cannot keep any of them, and losing one can change how the entry binds
-or leave a newer reader unable to read it. A tag or anchor on the list itself,
-or a second YAML document (even after an empty or `null` first one), refuses
-writes for the whole file. A number with a
-leading zero (`environment: 02`, read as octal 2) is written as its field's
-value in a readable entry, so it binds as before, and refused where its type is
-unknown (an unreadable entry, or an unknown field). Saving over the affected
-field, or deleting the entry, still works.
+no key, so only a hand edit removes it. An unreadable entry never blocks a
+write to another entry of a list in block style.
 
 ## Audit foundation
 

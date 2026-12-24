@@ -42,11 +42,12 @@ import java.util.Set;
  * The connection file as a tree that keeps each unquoted scalar as it was spelled (#231).
  *
  * <p>Jackson's own tree turns a YAML plain scalar into a number or boolean node, which loses its text:
- * {@code payerId: 1.10} becomes 1.1, and a rewrite of the tree would store the changed value. Here a
+ * {@code payerId: 1.10} becomes 1.1, and writing the tree would store the changed value. Here a
  * plain number or boolean is a {@link PlainScalar} holding its text, written back unquoted as it was
- * read. This tree is only what a rewrite writes; records are bound from the YAML parser itself.
+ * read. This tree is only what the store writes for an entry it writes anew, which is the saved one, or every
+ * entry of a list in flow style (#239); records are bound from the YAML parser itself.
  *
- * <p>A rewrite writes back only a plain tree: mappings, sequences and scalars, with no anchor, alias, explicit
+ * <p>An entry is written anew only from a plain tree: mappings, sequences and scalars, with no anchor, alias, explicit
  * tag or duplicate key (#231, owner decision: an allowlist). {@link #allowlist} reads the file's YAML events and
  * wraps every value outside it in an {@link Unwritable}, which the store refuses to write.
  */

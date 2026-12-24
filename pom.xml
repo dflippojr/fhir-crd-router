@@ -26,6 +26,7 @@
   <modules>
     <module>directory-core</module>
     <module>credential-store-encrypted-local</module>
+    <module>test-payer</module>
     <module>client-sdk</module>
     <module>examples-quickstart</module>
   </modules>
@@ -97,6 +98,20 @@
           <groupId>org.apache.maven.plugins</groupId>
           <artifactId>maven-compiler-plugin</artifactId>
           <version>3.16.0</version>
+        </plugin>
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-jar-plugin</artifactId>
+          <version>3.5.1</version>
+        </plugin>
+        <!-- Run by hand until the first release (#2); the internal packages are not API (#232). -->
+        <plugin>
+          <groupId>org.apache.maven.plugins</groupId>
+          <artifactId>maven-javadoc-plugin</artifactId>
+          <version>3.12.0</version>
+          <configuration>
+            <excludePackageNames>*.internal</excludePackageNames>
+          </configuration>
         </plugin>
         <plugin>
           <groupId>org.apache.maven.plugins</groupId>

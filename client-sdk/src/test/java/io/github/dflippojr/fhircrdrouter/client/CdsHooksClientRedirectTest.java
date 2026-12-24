@@ -9,6 +9,8 @@ import io.github.dflippojr.fhircrdrouter.core.AuthType;
 import io.github.dflippojr.fhircrdrouter.core.ConnectionRecord;
 import io.github.dflippojr.fhircrdrouter.core.CredentialProvider;
 import io.github.dflippojr.fhircrdrouter.core.Environment;
+import io.github.dflippojr.fhircrdrouter.testpayer.Misbehaviour;
+import io.github.dflippojr.fhircrdrouter.testpayer.PretendPayer;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -21,7 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Supplier;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -40,23 +42,20 @@ class CdsHooksClientRedirectTest {
     private static final CdsHookRequest REQUEST = new CdsHookRequest("order-sign", "i", Map.of(), null);
 
     private final List<String> resolved = new CopyOnWriteArrayList<>();
-    private final AtomicInteger redirects = new AtomicInteger();
     /** The hand-rolled server's answer to a path no context matched, so a request no route expects still fails. */
     private static final Reply NOT_FOUND = new Reply(404, "<h1>404 Not Found</h1>No context found for request",
             Map.of("Content-Type", List.of("text/html")));
 
     private LoopbackPayer target;
-    private LoopbackPayer redirecting;
+    private PretendPayer redirecting;
+    /** Requests the redirecting payer got, each answered with the redirect. */
+    private final Supplier<Integer> redirects = () -> redirecting.received().size();
 
     @BeforeEach
     void startServers() {
         target = new LoopbackPayer();
         target.otherwise(request -> NOT_FOUND);
-        redirecting = new LoopbackPayer();
-        redirecting.otherwise(request -> {
-            redirects.incrementAndGet();
-            return Reply.empty(307).withHeader("Location", target.origin() + request.rawPath());
-        });
+        redirecting = PretendPayer.start().misbehave(Misbehaviour.redirect(target.url("/cds-services/svc")));
     }
 
     @AfterEach
@@ -108,7 +107,7 @@ class CdsHooksClientRedirectTest {
     }
 
     private ConnectionRecord record() {
-        return TestRecords.forAuth(AuthType.API_KEY, redirecting.url("/r4")).payerId("PAYER-REDIRECT")
+        return TestRecords.forAuth(AuthType.API_KEY, redirecting.baseUrl()).payerId("PAYER-REDIRECT")
                 .environment(Environment.PRODUCTION).build();
     }
 

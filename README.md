@@ -19,8 +19,8 @@ so far.
   only `ACTIVE` records and refuses `INACTIVE` and `DEPRECATED` ones;
   `CdsHooksClient.verify` still runs on any status). One stored entry the
   store cannot read, such as one a newer version wrote, fails only lookups of
-  its own payer, with `InvalidConnectionRecordException`; writes keep it as
-  read, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
+  its own payer, with `InvalidConnectionRecordException`; a write to another
+  entry keeps its text, and `FileBasedConnectionStore.invalidEntries()` lists it. A record
   never holds a secret, only opaque `credentialRef` / `mtlsCredentialRef`
   references into a `CredentialProvider`. It also holds the opt-in
   `core.audit` package: an append-only JSONL audit trail, store and
@@ -72,9 +72,14 @@ so far.
     card source/topic and `systemActions` on responses, discovery prefetch
     templates, and `CoverageInformation` parsing. FHIR resources stay as
     Jackson `JsonNode`s; there is no HAPI FHIR dependency.
+- **`test-payer`**: `PretendPayer`, a CDS Hooks server on the loopback address
+  for your own tests. It starts in one line, answers with synthetic cards,
+  goes wrong on request (slow, cut off, refused token and more) and records
+  what it was sent. `client-sdk` uses it in tests only. See the
+  [test-payer README](./test-payer/README.md).
 - **`examples-quickstart`**: a runnable example that loads sample connection
-  records from YAML, resolves a payer, and calls an in-process mock CDS
-  Hooks server on `http://localhost:8089`.
+  records from YAML, resolves a payer, and calls a pretend payer from
+  `test-payer`.
 
 ## Building
 
@@ -106,6 +111,12 @@ it still acknowledges at least two saves before being killed. The checks are:
 On POSIX the children run with umask 000. The run prints its seed; pass
 `-Dcrash.seed=<seed>` to repeat the same operations and kill delays. Where a
 kill lands still depends on timing.
+
+The kill tests do not simulate power loss: a killed process loses nothing that
+the operating system already holds. Against power loss both stores force each
+file to disk before the rename or link, and its directory after it where the
+platform allows that (not on Windows). Tests check only that the calls are
+made, in that order.
 
 `PermissionWindowTest` (Linux and macOS only) checks that both stores create
 their files owner-only from the start. It also checks that loading a `key.bin`
@@ -269,7 +280,7 @@ pushes to it. Pull requests that change the check, and dispatches with
 - `./mvnw verify` passes. The reference-server suite is skipped unless
   `CRD_RI_BASE_URL` is set. The code compiles with
   `--release 17`, and CI builds it on JDK 17 and 21.
-- The quickstart runs end-to-end against its mock server.
+- The quickstart runs end-to-end against the pretend payer.
 - The client has been tested against the HL7 Da Vinci CRD reference
   implementation, but not yet against a real payer sandbox
   ([#1](https://github.com/dflippojr/fhir-crd-router/issues/1)).
